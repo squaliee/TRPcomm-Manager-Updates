@@ -13,6 +13,6 @@
   "ad_restrictions_api_url": "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_restrictions.json",
   "ad_tasks_raw_url": "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json",
   "ad_tasks_api_url": "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json",
-  "roles_github_url": "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/actor-roles.json"
+  "roles_github_url": "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/actor-roles.json",
   "github_token": "b64:Z2l0aHViX3BhdF8xMUJMQ0NHWlEwQTNrQXFPbVFHamVhX3RMMWVlRklCeHhRN3hRVnRlT1g1OTNJU0lweXVWSXhkRGg0ckM1T2J0ajZQSEdXNTVSWEFnNGdrZ05w"
 }
