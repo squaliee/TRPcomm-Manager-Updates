@@ -1,0 +1,17 @@
+{
+  "gcal_id": "e750c65e6ebd96513d62dca03f7b23a0746137364a24d4daba502a4e555756bc@group.calendar.google.com",
+  "gcal_api_key": "AIzaSyBtsyCi9A0ikrclVl919OfPC2z5rlaHZs4",
+  "tg_bot_token": "text",
+  "tg_chat_id": "-1003174705842",
+  "tg_thread_id": "9",
+  "actors_url": "https://script.google.com/macros/s/AKfycbwAb8CpcQgee8dVZobbsZNTA1zDWQsF98B2glHXBurCPjfVwT7vsI_DOavIdQ0XEq1M-Q/exec",
+  "curator_list_url": "https://script.google.com/macros/s/AKfycbwhudcprJVYxSnMN0f57kaFGD9O4Fy3nPpGJwztmywrZL5CZCHT8M9EEQE2vaxGiQFn2g/exec",
+  "ad_control_url": "https://script.google.com/macros/s/AKfycbx1q1MuBUJja4CCyiZKazk5D5C7nelfcvxwgf1S_FIztk9-FpnrS2dgvIwOlwKiwwhQAA/exec",
+  "access_base_url": "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/",
+  "update_manifest_url": "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt",
+  "ad_restrictions_raw_url": "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_restrictions.json",
+  "ad_restrictions_api_url": "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_restrictions.json",
+  "ad_tasks_raw_url": "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json",
+  "ad_tasks_api_url": "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json",
+  "roles_github_url": "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/actor-roles.json"
+}
