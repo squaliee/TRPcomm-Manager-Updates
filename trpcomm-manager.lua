@@ -3376,7 +3376,6 @@ function drawHRTasksTab(t)
     imgui.SameLine(imgui.GetWindowWidth() - (isMgr and 290 or 140))
     if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##refresh_tasks", imgui.ImVec2(115, 26)) then
         fetchAdTasks(true)
-        wait(200)
         if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(true) end
         showToast("Задачи обновляются...")
     end
