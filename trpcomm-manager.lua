@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 3.2
+--  Актуальная версия: 3.3
 -- =========================
 
 imgui = require 'imgui'
@@ -20,13 +20,14 @@ requests = require 'requests'
 cjson = require 'cjson.safe'
 base64 = require 'base64'
 
-GCAL_ID = "e750c65e6ebd96513d62dca03f7b23a0746137364a24d4daba502a4e555756bc@group.calendar.google.com"
-GCAL_API_KEY = "AIzaSyBtsyCi9A0ikrclVl919OfPC2z5rlaHZs4"
-TG_BOT_TOKEN = "text"
-TG_CHAT_ID = "-1003174705842"
-TG_THREAD_ID = "9"
+REMOTE_CONFIG_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/config.json"
+GCAL_ID = ""
+GCAL_API_KEY = ""
+TG_BOT_TOKEN = ""
+TG_CHAT_ID = ""
+TG_THREAD_ID = ""
 
-local ACCESS_BASE_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/"
+ACCESS_BASE_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/"
 local ACCESS_SECTIONS = { "photographers", "curators", "advertising", "actors" }
 
 local ACCESS_KEY_ALIASES = {
@@ -148,7 +149,7 @@ local function hasAccess(sectionKey)
     return false
 end
 
-SCRIPT_VERSION = "3.2"
+SCRIPT_VERSION = "3.3"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 
 local function parseVersion(v)
@@ -1004,7 +1005,12 @@ local defaultSettings = {
         ad_schedule_to_hour = "21",
         ad_schedule_to_min = "9",
         github_token = "",
-        actors_google_url = "https://script.google.com/macros/s/AKfycbwAb8CpcQgee8dVZobbsZNTA1zDWQsF98B2glHXBurCPjfVwT7vsI_DOavIdQ0XEq1M-Q/exec",
+        actors_google_url = "",
+        ad_control_url = "",
+        cam_hk_alt = "true",
+        cam_hk_ctrl = "false",
+        cam_hk_shift = "false",
+        cam_hk_key = "67",
     }
 }
 
@@ -1039,7 +1045,7 @@ local mainIni = inicfg.load(defaultSettings, CONFIG_PATH) or defaultSettings
 
 github_admin_token_buf = imgui.ImBuffer(u8(mainIni.settings.github_token or ""), 128)
 github_token_show      = imgui.ImBool(false)
-actors_google_url_buf  = imgui.ImBuffer(u8(mainIni.settings.actors_google_url or "https://script.google.com/macros/s/AKfycbwAb8CpcQgee8dVZobbsZNTA1zDWQsF98B2glHXBurCPjfVwT7vsI_DOavIdQ0XEq1M-Q/exec"), 256)
+actors_google_url_buf  = imgui.ImBuffer(u8(mainIni.settings.actors_google_url or ""), 256)
 actors_manual_nick_buf = imgui.ImBuffer("", 32)
 
 ad_interval_minutes = imgui.ImInt(30)
@@ -1361,6 +1367,11 @@ local function saveSettings()
             ad_shuffle_enabled = tostring(ad_shuffle_enabled and ad_shuffle_enabled.v or false),
             github_token = (github_admin_token_buf and u8:decode(github_admin_token_buf.v) or (mainIni.settings and mainIni.settings.github_token) or ""),
             actors_google_url = (actors_google_url_buf and u8:decode(actors_google_url_buf.v) or (mainIni.settings and mainIni.settings.actors_google_url) or ""),
+            ad_control_url = (ad_control_url_edit_buf and u8:decode(ad_control_url_edit_buf.v) or (mainIni.settings and mainIni.settings.ad_control_url) or ""),
+            cam_hk_alt   = tostring(photo_mod and photo_mod.cam_hk_alt and photo_mod.cam_hk_alt.v or true),
+            cam_hk_ctrl  = tostring(photo_mod and photo_mod.cam_hk_ctrl and photo_mod.cam_hk_ctrl.v or false),
+            cam_hk_shift = tostring(photo_mod and photo_mod.cam_hk_shift and photo_mod.cam_hk_shift.v or false),
+            cam_hk_key   = tostring(photo_mod and photo_mod.cam_hk_key and photo_mod.cam_hk_key.v or 67),
         }
     }
     inicfg.save(cfg, CONFIG_PATH)
@@ -1519,9 +1530,78 @@ end
 
 function safeU8Decode(str)
     if not str or str == "" then return "" end
+    str = tostring(str)
+
+    -- Проверяем, является ли строка валидным UTF-8 (если нет — она уже в CP1251)
+    local i, len = 1, #str
+    local hasMultibyte = false
+    local isUtf8 = true
+    while i <= len do
+        local b = str:byte(i)
+        if b < 0x80 then
+            i = i + 1
+        elseif b >= 0xC2 and b <= 0xDF and i + 1 <= len then
+            local b2 = str:byte(i + 1)
+            if b2 >= 0x80 and b2 <= 0xBF then
+                hasMultibyte = true
+                i = i + 2
+            else
+                isUtf8 = false; break
+            end
+        elseif b >= 0xE0 and b <= 0xEF and i + 2 <= len then
+            local b2, b3 = str:byte(i + 1, i + 2)
+            if b2 >= 0x80 and b2 <= 0xBF and b3 >= 0x80 and b3 <= 0xBF then
+                hasMultibyte = true
+                i = i + 3
+            else
+                isUtf8 = false; break
+            end
+        elseif b >= 0xF0 and b <= 0xF4 and i + 3 <= len then
+            local b2, b3, b4 = str:byte(i + 1, i + 3)
+            if b2 >= 0x80 and b2 <= 0xBF and b3 >= 0x80 and b3 <= 0xBF and b4 >= 0x80 and b4 <= 0xBF then
+                hasMultibyte = true
+                i = i + 4
+            else
+                isUtf8 = false; break
+            end
+        else
+            isUtf8 = false; break
+        end
+    end
+
+    if not isUtf8 or not hasMultibyte then
+        return str
+    end
+
     local ok, res = pcall(u8.decode, u8, str)
-    if ok and res then return res end
-    return tostring(str)
+    if ok and res and res ~= "" and not str:find("[\240-\244]") then
+        return res
+    end
+
+    -- Посимвольное декодирование UTF-8 -> CP1251 (эмодзи и неподдерживаемые символы пропускаем)
+    local out = {}
+    i = 1
+    while i <= len do
+        local b = str:byte(i)
+        if b < 0x80 then
+            out[#out + 1] = string.char(b)
+            i = i + 1
+        elseif b >= 0xC2 and b <= 0xDF then
+            local okc, resc = pcall(u8.decode, u8, str:sub(i, i + 1))
+            if okc and resc then out[#out + 1] = resc end
+            i = i + 2
+        elseif b >= 0xE0 and b <= 0xEF then
+            local okc, resc = pcall(u8.decode, u8, str:sub(i, i + 2))
+            if okc and resc then out[#out + 1] = resc end
+            i = i + 3
+        elseif b >= 0xF0 and b <= 0xF4 then
+            i = i + 4 -- пропускаем 4-байтовые эмодзи
+        else
+            i = i + 1
+        end
+    end
+    local decoded = table.concat(out):gsub("^%s+", ""):gsub("%s+$", "")
+    return decoded ~= "" and decoded or str
 end
 
 function getNextCityName()
@@ -1553,9 +1633,10 @@ end
 
 function drawAdQuickChips(buffer, tagId)
     imgui.PushStyleVar(imgui.StyleVar.FrameRounding, 4.0)
-    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.18, 0.26, 0.80))
-    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.20, 0.26, 0.38, 0.95))
-    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.75, 0.80, 0.90, 0.90))
+    local ct = getTheme()
+    imgui.PushStyleColor(imgui.Col.Button, ct.frameBg)
+    imgui.PushStyleColor(imgui.Col.ButtonHovered, ct.buttonHov)
+    imgui.PushStyleColor(imgui.Col.Text, ct.text)
 
     imgui.TextColored(imgui.ImVec4(0.55, 0.58, 0.65, 0.80), u8"Быстро:")
     imgui.SameLine()
@@ -1754,7 +1835,7 @@ local function drawAdAddForm(t)
     -- 1. Полноэкранный плавный тёмный бэкдроп
     imgui.SetNextWindowPos(imgui.ImVec2(0, 0), imgui.Cond.Always)
     imgui.SetNextWindowSize(imgui.ImVec2(sw, sh), imgui.Cond.Always)
-    imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.02, 0.04, 0.07, ad_modal_alpha * 0.72))
+    imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.0, 0.0, 0.0, ad_modal_alpha * 0.72))
     imgui.PushStyleVar(imgui.StyleVar.WindowRounding, 0.0)
     imgui.PushStyleVar(imgui.StyleVar.WindowPadding, imgui.ImVec2(0, 0))
 
@@ -1792,10 +1873,10 @@ local function drawAdAddForm(t)
         imgui.PushStyleVar(imgui.StyleVar.Alpha, math.min(1.0, ad_modal_alpha * 1.15))
         imgui.PushStyleVar(imgui.StyleVar.WindowRounding, 12.0)
         imgui.PushStyleVar(imgui.StyleVar.WindowPadding, imgui.ImVec2(18, 12))
-        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.10, 0.13, 0.19, 0.98))
+        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(t.windowBg.x, t.windowBg.y, t.windowBg.z, 0.98))
         imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.55))
-        imgui.PushStyleColor(imgui.Col.TitleBg, imgui.ImVec4(0.12, 0.16, 0.24, 1.0))
-        imgui.PushStyleColor(imgui.Col.TitleBgActive, imgui.ImVec4(0.14, 0.19, 0.28, 1.0))
+        imgui.PushStyleColor(imgui.Col.TitleBg, t.panelBg)
+        imgui.PushStyleColor(imgui.Col.TitleBgActive, t.titleBg)
 
         if ad_modal_just_opened then
             imgui.SetNextWindowFocus()
@@ -1915,9 +1996,19 @@ local function sendToNextPendingCity()
         ad_pending_deadline = 0
         return
     end
+    if sampIsDialogActive() or sampIsChatInputActive() then
+        ad_pending = false
+        ad_pending_deadline = 0
+        if ad_auto_send.v then
+            ad_next_send_time = os.time() + 2
+        else
+            showToast("Закройте диалог/чат — отправка отложена")
+        end
+        return
+    end
     ad_city_retry_count = 0
     ad_pending = true
-    ad_pending_deadline = os.time() + 4
+    ad_pending_deadline = os.time() + 7
     sampSendChat("/sms radio" .. cityCode)
 end
 
@@ -2034,7 +2125,7 @@ local function triggerNextAdSend()
     sendAdNow(ads_list[targetIdx].text, "queue")
 end
 
-local hr_subtab = "ads" -- "ads" | "messages"
+local hr_subtab = "tasks" -- "tasks" | "ads" | "analytics" | "control"
 
 AD_MANAGERS = {
     ["sean_verstein"] = true,
@@ -2068,7 +2159,10 @@ function isAdManager()
         end
     end
     if not clientName then return false end
-    return AD_MANAGERS[clientName:lower()] == true
+    local low = clientName:lower()
+    if AD_MANAGERS[low] == true then return true end
+    if ad_tasks_data and ad_tasks_data.managers and ad_tasks_data.managers[low] == true then return true end
+    return false
 end
 
 function fetchAdRestrictions(force)
@@ -2123,24 +2217,18 @@ function pushAdRestrictionsToGithub()
     showToast("Отправка изменений на GitHub...")
 
     lua_thread.create(function()
-        local token = ""
-        if github_admin_token_buf and github_admin_token_buf.v ~= "" then
-            token = u8:decode(github_admin_token_buf.v)
-        elseif mainIni and mainIni.settings and mainIni.settings.github_token then
-            token = tostring(mainIni.settings.github_token)
-        end
-        token = token:gsub("^%s+", ""):gsub("%s+$", "")
+        local token = getEffectiveGithubToken()
 
         if not token or token == "" then
-            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка: GitHub Token не задан! Введите его во вкладке "Настройки".', -1)
-            showToast("Укажите GitHub токен в Настройках")
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка: GitHub Token не найден в config.json для вашего аккаунта.', -1)
+            showToast("GitHub токен недоступен")
             ad_restrictions_updating = false
             return
         end
 
         local ok_get, get_resp = pcall(requests.get, AD_RESTRICTIONS_API_URL, {
             headers = {
-                ["Authorization"] = "token " .. token,
+                ["Authorization"] = "Bearer " .. token,
                 ["User-Agent"]    = "TRPcomm-Manager",
                 ["Accept"]        = "application/vnd.github.v3+json",
             },
@@ -2188,7 +2276,7 @@ function pushAdRestrictionsToGithub()
 
         local ok_put, put_resp = pcall(requests.put, AD_RESTRICTIONS_API_URL, {
             headers = {
-                ["Authorization"] = "token " .. token,
+                ["Authorization"] = "Bearer " .. token,
                 ["User-Agent"]    = "TRPcomm-Manager",
                 ["Content-Type"]  = "application/json",
                 ["Accept"]        = "application/vnd.github.v3+json",
@@ -2217,6 +2305,1635 @@ function pushAdRestrictionsToGithub()
 end
 
 
+-- ============================================================
+--  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.3)
+-- ============================================================
+AD_TASKS_RAW_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json"
+AD_TASKS_API_URL = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json"
+AD_CONTROL_DEFAULT_URL = ""
+REMOTE_GITHUB_TOKEN = ""
+
+function getEffectiveGithubToken()
+    local low = clientName and clientName:lower() or ""
+    if low ~= "brooks_wade" and low ~= "sean_verstein" then
+        return ""
+    end
+    local tok = REMOTE_GITHUB_TOKEN or ""
+    if tok == "" and mainIni and mainIni.settings and mainIni.settings.github_token then
+        tok = tostring(mainIni.settings.github_token)
+    end
+    if tok:sub(1, 4) == "rev:" then
+        local ok_b, b64_mod = pcall(require, 'base64')
+        if ok_b and b64_mod and b64_mod.decode then
+            local ok_d, dec = pcall(b64_mod.decode, tok:sub(5):reverse())
+            if ok_d and dec then tok = dec end
+        end
+    elseif tok:sub(1, 4) == "b64:" then
+        local ok_b, b64_mod = pcall(require, 'base64')
+        if ok_b and b64_mod and b64_mod.decode then
+            local ok_d, dec = pcall(b64_mod.decode, tok:sub(5))
+            if ok_d and dec then tok = dec end
+        end
+    end
+    return tok:gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+function fetchRemoteConfig(onDone)
+    performHttpGet(REMOTE_CONFIG_URL .. "?cb=" .. os.time(), { timeout = 12 }, function(response)
+        if response and response.status_code == 200 then
+            local ok_json, cfg = pcall(cjson.decode, response.text or "")
+            if ok_json and type(cfg) == "table" then
+                if cfg.gcal_id and cfg.gcal_id ~= "" then GCAL_ID = tostring(cfg.gcal_id) end
+                if cfg.gcal_api_key and cfg.gcal_api_key ~= "" then GCAL_API_KEY = tostring(cfg.gcal_api_key) end
+                if cfg.tg_bot_token and cfg.tg_bot_token ~= "" then TG_BOT_TOKEN = tostring(cfg.tg_bot_token) end
+                if cfg.tg_chat_id and cfg.tg_chat_id ~= "" then TG_CHAT_ID = tostring(cfg.tg_chat_id) end
+                if cfg.tg_thread_id and cfg.tg_thread_id ~= "" then TG_THREAD_ID = tostring(cfg.tg_thread_id) end
+                if cfg.ad_control_url and cfg.ad_control_url ~= "" then AD_CONTROL_DEFAULT_URL = tostring(cfg.ad_control_url) end
+                if cfg.curator_list_url and cfg.curator_list_url ~= "" then CURATOR_LIST_URL = tostring(cfg.curator_list_url) end
+                if cfg.actors_url and cfg.actors_url ~= "" then
+                    ACTORS_DEFAULT_URL = tostring(cfg.actors_url)
+                    if actors_google_url_buf and u8:decode(actors_google_url_buf.v) == "" then
+                        actors_google_url_buf.v = u8(ACTORS_DEFAULT_URL)
+                    end
+                end
+                if cfg.access_base_url and cfg.access_base_url ~= "" then ACCESS_BASE_URL = tostring(cfg.access_base_url) end
+                if cfg.update_manifest_url and cfg.update_manifest_url ~= "" then UPDATE_MANIFEST_URL = tostring(cfg.update_manifest_url) end
+                if cfg.ad_restrictions_raw_url and cfg.ad_restrictions_raw_url ~= "" then AD_RESTRICTIONS_RAW_URL = tostring(cfg.ad_restrictions_raw_url) end
+                if cfg.ad_restrictions_api_url and cfg.ad_restrictions_api_url ~= "" then AD_RESTRICTIONS_API_URL = tostring(cfg.ad_restrictions_api_url) end
+                if cfg.ad_tasks_raw_url and cfg.ad_tasks_raw_url ~= "" then AD_TASKS_RAW_URL = tostring(cfg.ad_tasks_raw_url) end
+                if cfg.ad_tasks_api_url and cfg.ad_tasks_api_url ~= "" then AD_TASKS_API_URL = tostring(cfg.ad_tasks_api_url) end
+                if cfg.roles_github_url and cfg.roles_github_url ~= "" then ROLES_GITHUB_URL = tostring(cfg.roles_github_url) end
+                if cfg.github_token and cfg.github_token ~= "" then
+                    local low = clientName and clientName:lower() or ""
+                    if low == "brooks_wade" or low == "sean_verstein" then
+                        REMOTE_GITHUB_TOKEN = tostring(cfg.github_token)
+                    end
+                end
+            end
+        end
+        if onDone then onDone() end
+    end, function()
+        if onDone then onDone() end
+    end)
+end
+
+ad_tasks_data = {
+    tasks = {},
+    managers = {},
+    control_url = "",
+    updated_by = "",
+    updated_at = 0,
+}
+ad_tasks_loading    = false
+ad_tasks_loaded     = false
+ad_tasks_last_fetch = 0
+ad_tasks_updating   = false
+
+-- Состояние выполнения задачи игроком
+ad_task_runner = {
+    active = false,
+    task_id = nil,
+    state = "idle",         -- "idle" | "cooldown" | "sending" | "waiting_publish" | "cancelling"
+    city_idx = 0,           -- индекс в task.cities
+    text_idx = 0,           -- индекс в task.texts
+    current_city = nil,     -- "ls" | "sf" | "lv"
+    current_text_cp = "",   -- текущий текст в CP1251
+    current_text_u8 = "",   -- текущий текст в UTF-8
+    next_action_at = 0,     -- os.time() для cooldown / cancelling
+    cancel_deadline = 0,    -- os.time() для /cancel ad
+    session_sent = 0,
+    session_published = 0,
+    session_cancelled = 0,
+    session_rejected = 0,
+    last_status_msg = u8"Ожидание запуска",
+    wait_schedule_notified = false,
+}
+
+-- Буферы модального окна создания/редактирования задачи
+ad_task_modal_open      = false
+ad_task_edit_id         = nil
+ad_task_title_buf       = imgui.ImBuffer("", 128)
+ad_task_comment_buf     = imgui.ImBuffer("", 101)
+ad_task_texts_buf       = imgui.ImBuffer("", 2048)
+ad_task_city_ls         = imgui.ImBool(true)
+ad_task_city_sf         = imgui.ImBool(true)
+ad_task_city_lv         = imgui.ImBool(true)
+ad_task_from_h          = imgui.ImInt(12)
+ad_task_from_m          = imgui.ImInt(0)
+ad_task_to_h            = imgui.ImInt(20)
+ad_task_to_m            = imgui.ImInt(20)
+ad_task_interval_min    = imgui.ImInt(1)
+ad_task_cancel_sec      = imgui.ImInt(30)
+ad_task_enabled         = imgui.ImBool(true)
+
+-- Буферы управления замами и контролем
+ad_managers_modal_open  = false
+ad_new_manager_buf      = imgui.ImBuffer("", 40)
+ad_control_url_edit_buf = imgui.ImBuffer(u8(mainIni.settings.ad_control_url or ""), 512)
+
+-- Данные вкладки "Контроль"
+ad_control_loading      = false
+ad_control_error        = nil
+ad_control_last_fetch   = 0
+ad_control_summary      = {} -- { { nick=..., published=..., sent=..., cancelled=..., rejected=..., last_time=... }, ... }
+ad_control_logs         = {} -- { { time_msk=..., date_msk=..., nick=..., city=..., status=..., task_title=..., text=... }, ... }
+ad_control_filter_nick  = imgui.ImBuffer("", 48)
+ad_control_selected_nick = ""
+ad_control_week_mode = true
+ad_control_filter_date  = imgui.ImBuffer("", 16) -- пусто = все даты, либо ДД.ММ.ГГГГ
+ad_control_filter_tfrom = imgui.ImBuffer("00:00", 8)
+ad_control_filter_tto   = imgui.ImBuffer("23:59", 8)
+ad_control_filter_stat  = 1  -- 1=Все, 2=Опубликовано, 3=Отменено, 4=Отклонено, 5=В очередь
+
+function getEffectiveControlUrl()
+    if ad_tasks_data and ad_tasks_data.control_url and ad_tasks_data.control_url ~= "" then
+        return tostring(ad_tasks_data.control_url):gsub("^%s+", ""):gsub("%s+$", "")
+    end
+    if mainIni and mainIni.settings and mainIni.settings.ad_control_url and mainIni.settings.ad_control_url ~= "" then
+        return tostring(mainIni.settings.ad_control_url):gsub("^%s+", ""):gsub("%s+$", "")
+    end
+    return AD_CONTROL_DEFAULT_URL
+end
+
+function splitTaskTexts(rawUtf8)
+    local out = {}
+    if not rawUtf8 then return out end
+    for line in rawUtf8:gmatch("[^\r\n]+") do
+        local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
+        if trimmed ~= "" then
+            out[#out + 1] = trimmed
+        end
+    end
+    return out
+end
+
+function findTaskById(taskId)
+    if not taskId or not ad_tasks_data or not ad_tasks_data.tasks then return nil, nil end
+    for i, task in ipairs(ad_tasks_data.tasks) do
+        if task.id == taskId then return task, i end
+    end
+    return nil, nil
+end
+
+function isTimeInTaskWindow(task)
+    if not task then return false end
+    local fh, fm = tostring(task.time_from or "00:00"):match("^(%d+):(%d+)$")
+    local th, tm = tostring(task.time_to or "23:59"):match("^(%d+):(%d+)$")
+    fh, fm = tonumber(fh) or 0, tonumber(fm) or 0
+    th, tm = tonumber(th) or 23, tonumber(tm) or 59
+    local st = getServerTime()
+    local curM = st.hour * 60 + st.min
+    local fromM = fh * 60 + fm
+    local toM = th * 60 + tm
+    if fromM <= toM then
+        return curM >= fromM and curM <= toM
+    else
+        return curM >= fromM or curM <= toM
+    end
+end
+
+function formatCitiesLabel(cities)
+    if not cities or #cities == 0 then return "—" end
+    local names = {}
+    for _, c in ipairs(cities) do
+        names[#names + 1] = tostring(c):upper()
+    end
+    return table.concat(names, " -> ")
+end
+
+-- ---------- Логирование в Google Apps Script ----------
+function logAdControl(status, cityCode, textCp1251, taskObj)
+    local url = getEffectiveControlUrl()
+    if url == "" then return end
+
+    local st = getServerTime()
+    local mskNow = os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0)
+    local d = os.date("!*t", mskNow)
+    local dateStr = string.format("%02d.%02d.%04d", d.day, d.month, d.year)
+    local timeStr = string.format("%02d:%02d:%02d", st.hour, st.min, st.sec)
+
+    local nick = clientName or "Unknown"
+    local payload = cjson.encode({
+        action = "log",
+        nick = safeU8(nick),
+        task_id = taskObj and tostring(taskObj.id or "") or "manual",
+        task_title = taskObj and tostring(taskObj.title or "") or u8"Ручная / Очередь",
+        text = safeU8(textCp1251 or ""),
+        city = tostring(cityCode or ""):upper(),
+        status = tostring(status or "sent"),
+        ts = os.time(),
+        time_msk = timeStr,
+        date_msk = dateStr,
+    })
+
+    local ok_effil, effil = pcall(require, 'effil')
+    if ok_effil and effil and effil.thread then
+        local runner = effil.thread(function(u, body)
+            local req = require 'requests'
+            pcall(req.post, u, {
+                headers = { ["Content-Type"] = "application/json" },
+                data = body,
+                allow_redirects = false,
+                timeout = 10
+            })
+        end)
+        runner(url, payload)
+    else
+        lua_thread.create(function()
+            pcall(requests.post, url, {
+                headers = { ["Content-Type"] = "application/json" },
+                data = payload,
+                allow_redirects = false,
+                timeout = 10
+            })
+        end)
+    end
+end
+
+function fetchAdControlSummary()
+    if ad_control_loading then return end
+    local url = getEffectiveControlUrl()
+    if url == "" then
+        ad_control_error = u8"URL Google Apps Script не задан."
+        return
+    end
+    ad_control_loading = true
+    ad_control_error = nil
+    local sep = url:find("%?") and "&" or "?"
+    local reqUrl = url .. sep .. "action=summary&limit=1000&cb=" .. os.time()
+    local tmpPath = "moonloader\\config\\ad_control_tmp.json"
+    os.remove(tmpPath)
+
+    downloadUrlToFile(reqUrl, tmpPath, function(id, status)
+        if status == 6 then
+            ad_control_loading = false
+            ad_control_last_fetch = os.time()
+            local f = io.open(tmpPath, "rb")
+            if not f then
+                ad_control_error = u8"Не удалось прочитать ответ от Google Apps Script."
+                return
+            end
+            local body = f:read("*a")
+            f:close()
+            os.remove(tmpPath)
+            local ok_json, data = pcall(cjson.decode, body or "")
+            if not ok_json or type(data) ~= "table" then
+                ad_control_error = u8"Некорректный JSON-ответ от Google Apps Script (проверьте доступ 'Все' и новую версию развёртывания)."
+                return
+            end
+            if data.status == "error" then
+                ad_control_error = tostring(data.message or u8"Ошибка скрипта таблицы")
+                return
+            end
+            ad_control_summary = type(data.summary) == "table" and data.summary or {}
+            ad_control_logs    = type(data.logs) == "table" and data.logs or {}
+        elseif status == 7 then
+            ad_control_loading = false
+            ad_control_error = u8"Ошибка загрузки данных из Google Apps Script."
+        end
+    end)
+end
+
+-- ---------- Синхронизация задач с GitHub ----------
+function fetchAdTasks(force)
+    if ad_tasks_loading then return end
+    local now = os.time()
+    if not force and (now - ad_tasks_last_fetch < 60) then return end
+    ad_tasks_loading = true
+    ad_tasks_last_fetch = now
+
+    local url = AD_TASKS_RAW_URL .. "?cb=" .. os.time()
+    performHttpGet(url, { timeout = 12 }, function(response)
+        ad_tasks_loading = false
+        ad_tasks_last_fetch = os.time()
+        if response and response.status_code == 200 then
+            local ok_json, data = pcall(cjson.decode, response.text or "")
+            if ok_json and type(data) == "table" then
+                ad_tasks_data.tasks       = type(data.tasks) == "table" and data.tasks or {}
+                ad_tasks_data.managers    = type(data.managers) == "table" and data.managers or {}
+                ad_tasks_data.control_url = tostring(data.control_url or "")
+                ad_tasks_data.updated_by  = tostring(data.updated_by or "")
+                ad_tasks_data.updated_at  = tonumber(data.updated_at) or 0
+                ad_tasks_loaded = true
+
+                if ad_tasks_data.control_url ~= "" and ad_control_url_edit_buf then
+                    if u8:decode(ad_control_url_edit_buf.v) == "" then
+                        ad_control_url_edit_buf.v = ad_tasks_data.control_url
+                    end
+                end
+
+                if ad_task_runner.active and ad_task_runner.task_id then
+                    local tsk = findTaskById(ad_task_runner.task_id)
+                    if not tsk or tsk.enabled == false then
+                        stopAdTask("Задача остановлена или удалена куратором.")
+                    end
+                end
+            end
+        end
+    end, function()
+        ad_tasks_loading = false
+        ad_tasks_last_fetch = os.time()
+    end)
+end
+
+function pushAdTasksToGithub(onSuccessMsg)
+    if ad_tasks_updating then return end
+    ad_tasks_updating = true
+    showToast("Сохранение задач на GitHub...")
+
+    lua_thread.create(function()
+        local token = getEffectiveGithubToken()
+
+        if token == "" then
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка: GitHub Token не найден в config.json для вашего аккаунта.', -1)
+            showToast("GitHub токен недоступен")
+            ad_tasks_updating = false
+            return
+        end
+
+        local ok_get, get_resp = pcall(requests.get, AD_TASKS_API_URL, {
+            headers = {
+                ["Authorization"] = "Bearer " .. token,
+                ["User-Agent"]    = "TRPcomm-Manager",
+                ["Accept"]        = "application/vnd.github.v3+json",
+            },
+            timeout = 10
+        })
+
+        local current_sha = nil
+        if ok_get and get_resp then
+            if get_resp.status_code == 200 then
+                local ok_json, file_info = pcall(cjson.decode, get_resp.text or "")
+                if ok_json and file_info and file_info.sha then
+                    current_sha = file_info.sha
+                end
+            elseif get_resp.status_code ~= 404 then
+                sampAddChatMessage(string.format('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка связи с GitHub API (HTTP %s).', tostring(get_resp.status_code)), -1)
+                ad_tasks_updating = false
+                return
+            end
+        else
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Не удалось подключиться к GitHub API.', -1)
+            ad_tasks_updating = false
+            return
+        end
+
+        local nick = clientName or "Curator"
+        ad_tasks_data.updated_by = safeU8(nick)
+        ad_tasks_data.updated_at = os.time()
+
+        local json_str = cjson.encode({
+            tasks       = ad_tasks_data.tasks or {},
+            managers    = ad_tasks_data.managers or {},
+            control_url = ad_tasks_data.control_url or "",
+            updated_by  = ad_tasks_data.updated_by,
+            updated_at  = ad_tasks_data.updated_at,
+        })
+        local b64_mod = require 'base64'
+        local put_payload = {
+            message = "Update ad tasks via TRPcomm by " .. safeU8(nick),
+            content = b64_mod.encode(json_str),
+            branch  = "main",
+        }
+        if current_sha then put_payload.sha = current_sha end
+
+        local ok_put, put_resp = pcall(requests.put, AD_TASKS_API_URL, {
+            headers = {
+                ["Authorization"] = "Bearer " .. token,
+                ["User-Agent"]    = "TRPcomm-Manager",
+                ["Content-Type"]  = "application/json",
+                ["Accept"]        = "application/vnd.github.v3+json",
+            },
+            data = cjson.encode(put_payload),
+            timeout = 15,
+        })
+
+        ad_tasks_updating = false
+        if ok_put and put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
+            ad_tasks_last_fetch = os.time()
+            local msg = onSuccessMsg or "Задачи сохранены на GitHub!"
+            showToast(msg)
+            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. msg, -1)
+        else
+            local code = ok_put and put_resp and tostring(put_resp.status_code) or "сеть"
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения задач на GitHub (' .. code .. ').', -1)
+        end
+    end)
+end
+
+-- ---------- Движок выполнения задачи (Task Runner) ----------
+function stopAdTask(reasonCp1251)
+    ad_task_runner.active = false
+    ad_task_runner.state = "idle"
+    ad_task_runner.cancel_deadline = 0
+    ad_task_runner.next_action_at = 0
+    ad_task_runner.wait_schedule_notified = false
+    if ad_pending and ad_pending_source == "task" then
+        ad_pending = false
+        ad_pending_deadline = 0
+    end
+    ad_awaiting_next_city = false
+    ad_task_runner.last_status_msg = u8"Остановлена"
+    if reasonCp1251 then
+        showToast(reasonCp1251)
+        sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. reasonCp1251, -1)
+    end
+end
+
+function sendTaskNextCity()
+    local task = findTaskById(ad_task_runner.task_id)
+    if not task or task.enabled == false then
+        stopAdTask("Задача недоступна или отключена.")
+        return
+    end
+    if not task.cities or #task.cities == 0 or not task.texts or #task.texts == 0 then
+        stopAdTask("В задаче не указаны города или тексты.")
+        return
+    end
+
+    if not isTimeInTaskWindow(task) then
+        ad_task_runner.state = "cooldown"
+        ad_task_runner.next_action_at = os.time() + 10
+        ad_task_runner.last_status_msg = u8(string.format("Ожидание времени (%s - %s МСК)", tostring(task.time_from), tostring(task.time_to)))
+        if not ad_task_runner.wait_schedule_notified then
+            ad_task_runner.wait_schedule_notified = true
+            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Задача "' .. safeU8Decode(task.title) .. '" ждёт начала времени публикации (' .. tostring(task.time_from) .. '-' .. tostring(task.time_to) .. ' МСК).', -1)
+        end
+        return
+    end
+    ad_task_runner.wait_schedule_notified = false
+
+    ad_task_runner.city_idx = (ad_task_runner.city_idx % #task.cities) + 1
+    if ad_task_runner.city_idx == 1 then
+        ad_task_runner.text_idx = (ad_task_runner.text_idx % #task.texts) + 1
+    elseif ad_task_runner.text_idx == 0 then
+        ad_task_runner.text_idx = 1
+    end
+
+    local cityCode = task.cities[ad_task_runner.city_idx]
+    local textU8   = task.texts[ad_task_runner.text_idx] or task.texts[1]
+    local textCp   = safeU8Decode(textU8)
+    if #textCp > AD_TEXT_MAX then textCp = textCp:sub(1, AD_TEXT_MAX) end
+
+    ad_task_runner.current_city    = cityCode
+    ad_task_runner.current_text_u8 = textU8
+    ad_task_runner.current_text_cp = textCp
+    ad_task_runner.state           = "sending"
+    ad_task_runner.last_status_msg = u8("Отправка в " .. tostring(cityCode):upper() .. "...")
+
+    if sampIsDialogActive() or sampIsChatInputActive() then
+        ad_task_runner.city_idx = (ad_task_runner.city_idx - 1 + #task.cities) % #task.cities
+        ad_task_runner.state = "cooldown"
+        ad_task_runner.next_action_at = os.time() + 2
+        ad_task_runner.last_status_msg = u8"Ждём закрытия диалога/чата..."
+        return
+    end
+    ad_pending_text        = textCp
+    ad_pending_source      = "task"
+    ad_pending_event_label = task.title
+    ad_pending_cities      = { cityCode }
+    ad_pending_city_pos    = 1
+    ad_city_retry_count    = 0
+    ad_pending             = true
+    ad_pending_deadline    = os.time() + 7
+    sampSendChat("/sms radio" .. cityCode)
+end
+
+function startAdTask(task)
+    if not task then return end
+    if ad_auto_send and ad_auto_send.v then
+        ad_auto_send.v = false
+        saveSettings()
+    end
+    ad_task_runner.active = true
+    ad_task_runner.task_id = task.id
+    ad_task_runner.state = "idle"
+    ad_task_runner.city_idx = 0
+    ad_task_runner.text_idx = 0
+    ad_task_runner.session_sent = 0
+    ad_task_runner.session_published = 0
+    ad_task_runner.session_cancelled = 0
+    ad_task_runner.session_rejected = 0
+    ad_task_runner.wait_schedule_notified = false
+    showToast("Задача запущена!")
+    sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Запущена задача: {5B85C4}' .. safeU8Decode(task.title or "") .. '{FFFFFF} (' .. formatCitiesLabel(task.cities) .. ').', -1)
+    sendTaskNextCity()
+end
+
+function onTaskAdQueuedInCity()
+    if not ad_task_runner.active then return end
+    local task = findTaskById(ad_task_runner.task_id)
+    local timeoutSec = (task and tonumber(task.cancel_timeout_sec)) or 30
+    if timeoutSec < 5 then timeoutSec = 5 end
+
+    ad_pending = false
+    ad_pending_deadline = 0
+    ad_awaiting_next_city = false
+    ad_task_runner.state = "waiting_publish"
+    ad_task_runner.cancel_deadline = os.time() + timeoutSec
+    ad_task_runner.session_sent = ad_task_runner.session_sent + 1
+    ad_task_runner.last_status_msg = u8(string.format("На модерации (%s), отмена через %dс", tostring(ad_task_runner.current_city):upper(), timeoutSec))
+    logAdControl("sent", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
+end
+
+function onTaskAdPublished()
+    if not ad_task_runner.active or ad_task_runner.state ~= "waiting_publish" then return end
+    local task = findTaskById(ad_task_runner.task_id)
+    local intMin = task and tonumber(task.interval_min)
+    local delaySec = intMin and (intMin * 60) or ((task and tonumber(task.city_interval_sec)) or 60)
+    if delaySec < 10 then delaySec = 10 end
+
+    ad_task_runner.session_published = ad_task_runner.session_published + 1
+    ad_task_runner.cancel_deadline = 0
+    ad_task_runner.state = "cooldown"
+    ad_task_runner.next_action_at = os.time() + delaySec
+    ad_task_runner.last_status_msg = u8(string.format("Прошло в %s! След. через %dс", tostring(ad_task_runner.current_city):upper(), delaySec))
+    showToast("Объява прошла в " .. tostring(ad_task_runner.current_city):upper() .. "!")
+    logAdControl("published", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
+end
+
+function onTaskAdRejected()
+    if not ad_task_runner.active or ad_task_runner.state ~= "waiting_publish" then return end
+    local task = findTaskById(ad_task_runner.task_id)
+    ad_task_runner.session_rejected = ad_task_runner.session_rejected + 1
+    ad_task_runner.cancel_deadline = 0
+    ad_task_runner.state = "cancelling"
+    ad_task_runner.next_action_at = os.time() + 2
+    ad_task_runner.last_status_msg = u8("Отклонено в " .. tostring(ad_task_runner.current_city):upper() .. ", след. город...")
+    logAdControl("rejected", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
+end
+
+function onTaskAdAlreadyInQueue()
+    if not ad_task_runner.active then return end
+    ad_pending = false
+    ad_pending_deadline = 0
+    ad_awaiting_next_city = false
+    sampSendChat("/cancel ad")
+    ad_task_runner.state = "cancelling"
+    ad_task_runner.next_action_at = os.time() + 2
+    ad_task_runner.last_status_msg = u8"Сброс старой очереди (/cancel ad)..."
+end
+
+function tickAdTaskRunner()
+    if not ad_task_runner.active then return end
+    local now = os.time()
+
+    if ad_task_runner.state == "waiting_publish" then
+        local task = findTaskById(ad_task_runner.task_id)
+        local left = ad_task_runner.cancel_deadline - now
+        if left > 0 then
+            ad_task_runner.last_status_msg = u8(string.format("Ждём публикацию (%s) — %dс до /cancel ad", tostring(ad_task_runner.current_city):upper(), left))
+        else
+            ad_task_runner.cancel_deadline = 0
+            ad_task_runner.session_cancelled = ad_task_runner.session_cancelled + 1
+            sampSendChat("/cancel ad")
+            ad_task_runner.state = "cancelling"
+            ad_task_runner.next_action_at = now + 2
+            ad_task_runner.last_status_msg = u8("Не вышло в " .. tostring(ad_task_runner.current_city):upper() .. " — /cancel ad -> след. город")
+            showToast("/cancel ad (" .. tostring(ad_task_runner.current_city):upper() .. ") -> след. город")
+            logAdControl("cancelled", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
+        end
+    elseif ad_task_runner.state == "cancelling" then
+        if now >= ad_task_runner.next_action_at then
+            sendTaskNextCity()
+        end
+    elseif ad_task_runner.state == "cooldown" then
+        local left = ad_task_runner.next_action_at - now
+        if left <= 0 then
+            sendTaskNextCity()
+        else
+            local task = findTaskById(ad_task_runner.task_id)
+            if task and not isTimeInTaskWindow(task) then
+                ad_task_runner.last_status_msg = u8(string.format("Вне времени (%s - %s МСК)", tostring(task.time_from), tostring(task.time_to)))
+            else
+                ad_task_runner.last_status_msg = u8(string.format("Пауза: %s до след. города", formatMMSS(left)))
+            end
+        end
+    end
+end
+
+-- ---------- Модальные окна куратора ----------
+function openTaskModal(task)
+    if task then
+        ad_task_edit_id = task.id
+        ad_task_title_buf.v = tostring(task.title or "")
+        ad_task_comment_buf.v = tostring(task.comment or "")
+        ad_task_texts_buf.v = table.concat(task.texts or {}, "\n")
+        local hasLs, hasSf, hasLv = false, false, false
+        for _, c in ipairs(task.cities or {}) do
+            if c == "ls" then hasLs = true end
+            if c == "sf" then hasSf = true end
+            if c == "lv" then hasLv = true end
+        end
+        ad_task_city_ls.v = hasLs
+        ad_task_city_sf.v = hasSf
+        ad_task_city_lv.v = hasLv
+        local fh, fm = tostring(task.time_from or "12:00"):match("^(%d+):(%d+)$")
+        local th, tm = tostring(task.time_to or "20:20"):match("^(%d+):(%d+)$")
+        ad_task_from_h.v = tonumber(fh) or 12
+        ad_task_from_m.v = tonumber(fm) or 0
+        ad_task_to_h.v   = tonumber(th) or 20
+        ad_task_to_m.v   = tonumber(tm) or 20
+        ad_task_interval_min.v = tonumber(task.interval_min) or math.max(1, math.floor((tonumber(task.city_interval_sec) or 60) / 60))
+        ad_task_cancel_sec.v   = tonumber(task.cancel_timeout_sec) or 30
+        ad_task_enabled.v      = (task.enabled ~= false)
+    else
+        ad_task_edit_id = nil
+        ad_task_title_buf.v = ""
+        ad_task_comment_buf.v = ""
+        ad_task_texts_buf.v = ""
+        ad_task_city_ls.v = true
+        ad_task_city_sf.v = true
+        ad_task_city_lv.v = true
+        ad_task_from_h.v = 12; ad_task_from_m.v = 0
+        ad_task_to_h.v   = 20; ad_task_to_m.v   = 20
+        ad_task_interval_min.v = 1
+        ad_task_cancel_sec.v   = 30
+        ad_task_enabled.v      = true
+    end
+    ad_task_modal_open = true
+end
+
+function drawAdTaskModal(t)
+    if not ad_task_modal_open then return end
+    imgui.OpenPopup(u8"##ad_task_modal")
+    imgui.SetNextWindowSize(imgui.ImVec2(550, 540), imgui.Cond.Always)
+    if imgui.BeginPopupModal(u8"##ad_task_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
+        local hdr = ad_task_edit_id and u8"Редактирование задачи" or u8"Новая задача для рекламщиков"
+        imgui.TextColored(t.accent, fa.ICON_TASKS .. " " .. hdr)
+        imgui.SameLine(imgui.GetWindowWidth() - 36)
+        if imgui.Button(fa.ICON_TIMES .. "##close_task_modal", imgui.ImVec2(24, 24)) then
+            ad_task_modal_open = false
+            imgui.CloseCurrentPopup()
+        end
+        imgui.Separator(); imgui.Spacing()
+
+        imgui.Text(u8"Название задачи:")
+        imgui.PushItemWidth(-1)
+        imgui.InputText("##task_title", ad_task_title_buf)
+        imgui.PopItemWidth()
+        imgui.Spacing()
+
+        imgui.Text(u8"1. Текст объявления (каждая строка — отдельный вариант, до 119 симв.):")
+        imgui.InputTextMultiline("##task_texts", ad_task_texts_buf, imgui.ImVec2(-1, 105))
+        imgui.Spacing()
+
+        imgui.Text(u8"2. Время публикации (МСК):")
+        imgui.PushItemWidth(45)
+        imgui.InputInt("##tf_h", ad_task_from_h, 0, 0); imgui.SameLine(); imgui.Text(":"); imgui.SameLine()
+        imgui.InputInt("##tf_m", ad_task_from_m, 0, 0); imgui.SameLine(); imgui.Text(" — "); imgui.SameLine()
+        imgui.InputInt("##tt_h", ad_task_to_h, 0, 0); imgui.SameLine(); imgui.Text(":"); imgui.SameLine()
+        imgui.InputInt("##tt_m", ad_task_to_m, 0, 0)
+        imgui.PopItemWidth()
+        ad_task_from_h.v = math.max(0, math.min(23, ad_task_from_h.v))
+        ad_task_from_m.v = math.max(0, math.min(59, ad_task_from_m.v))
+        ad_task_to_h.v   = math.max(0, math.min(23, ad_task_to_h.v))
+        ad_task_to_m.v   = math.max(0, math.min(59, ad_task_to_m.v))
+        imgui.Spacing()
+
+        imgui.Text(u8"3. Интервал публикации (раз в N минут) и таймаут /cancel ad:")
+        imgui.PushItemWidth(90)
+        imgui.InputInt(u8"мин##t_intm", ad_task_interval_min, 1, 5)
+        imgui.PopItemWidth()
+        imgui.SameLine(0, 10)
+        for _, pMin in ipairs({ 1, 3, 5, 10 }) do
+            if imgui.SmallButton(string.format(u8"%dм##t_p_%d", pMin, pMin)) then
+                ad_task_interval_min.v = pMin
+            end
+            imgui.SameLine(0, 4)
+        end
+        imgui.NewLine()
+        imgui.PushItemWidth(90)
+        imgui.InputInt(u8"сек до /cancel ad (если не вышло)##t_canc", ad_task_cancel_sec, 5, 10)
+        imgui.PopItemWidth()
+        if ad_task_interval_min.v < 1 then ad_task_interval_min.v = 1 end
+        if ad_task_cancel_sec.v < 10 then ad_task_cancel_sec.v = 10 end
+        imgui.Spacing()
+
+        imgui.Text(u8"4. Города публикации (фиксируются куратором):")
+        imgui.Checkbox("LS##t_ls", ad_task_city_ls); imgui.SameLine(0, 14)
+        imgui.Checkbox("SF##t_sf", ad_task_city_sf); imgui.SameLine(0, 14)
+        imgui.Checkbox("LV##t_lv", ad_task_city_lv); imgui.SameLine(0, 24)
+        imgui.Checkbox(u8"Активна##t_en", ad_task_enabled)
+        imgui.Spacing()
+
+        imgui.Text(u8"5. Комментарий к задаче (до 100 симв., например оплата):")
+        imgui.PushItemWidth(-1)
+        imgui.InputText("##task_comment", ad_task_comment_buf)
+        imgui.PopItemWidth()
+
+        imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+        if imgui.Button(fa.ICON_CHECK .. u8" Сохранить и отправить на GitHub##save_task", imgui.ImVec2(270, 30)) then
+            local title = ad_task_title_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
+            local comment = ad_task_comment_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
+            local texts = splitTaskTexts(ad_task_texts_buf.v)
+            local cities = {}
+            if ad_task_city_ls.v then cities[#cities + 1] = "ls" end
+            if ad_task_city_sf.v then cities[#cities + 1] = "sf" end
+            if ad_task_city_lv.v then cities[#cities + 1] = "lv" end
+
+            if title == "" or #texts == 0 or #cities == 0 then
+                showToast("Заполните название, текст и выберите хотя бы 1 город!")
+            else
+                local obj = {
+                    id = ad_task_edit_id or ("task_" .. tostring(os.time())),
+                    title = title,
+                    comment = comment,
+                    texts = texts,
+                    cities = cities,
+                    time_from = string.format("%02d:%02d", ad_task_from_h.v, ad_task_from_m.v),
+                    time_to   = string.format("%02d:%02d", ad_task_to_h.v, ad_task_to_m.v),
+                    interval_min       = ad_task_interval_min.v,
+                    city_interval_sec  = ad_task_interval_min.v * 60,
+                    cancel_timeout_sec = ad_task_cancel_sec.v,
+                    enabled = ad_task_enabled.v,
+                    created_by = safeU8(clientName or "Curator"),
+                    updated_at = os.time(),
+                }
+                if ad_task_edit_id then
+                    local _, idx = findTaskById(ad_task_edit_id)
+                    if idx then ad_tasks_data.tasks[idx] = obj else table.insert(ad_tasks_data.tasks, obj) end
+                else
+                    table.insert(ad_tasks_data.tasks, obj)
+                end
+                pushAdTasksToGithub("Задача сохранена и опубликована!")
+                ad_task_modal_open = false
+                imgui.CloseCurrentPopup()
+            end
+        end
+        imgui.SameLine()
+        if imgui.Button(u8"Отмена##cancel_task_modal", imgui.ImVec2(100, 30)) then
+            ad_task_modal_open = false
+            imgui.CloseCurrentPopup()
+        end
+        imgui.EndPopup()
+    end
+end
+
+function drawAdManagersModal(t)
+    if not ad_managers_modal_open then return end
+    imgui.OpenPopup(u8"##ad_managers_modal")
+    imgui.SetNextWindowSize(imgui.ImVec2(400, 340), imgui.Cond.Always)
+    if imgui.BeginPopupModal(u8"##ad_managers_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
+        imgui.TextColored(t.accent, fa.ICON_SHIELD .. u8" Кураторы и замы (доступ к задачам)")
+        imgui.SameLine(imgui.GetWindowWidth() - 36)
+        if imgui.Button(fa.ICON_TIMES .. "##close_mgr_modal", imgui.ImVec2(24, 24)) then
+            ad_managers_modal_open = false
+            imgui.CloseCurrentPopup()
+        end
+        imgui.Separator(); imgui.Spacing()
+
+        imgui.PushItemWidth(250)
+        imgui.InputText("##new_mgr_nick", ad_new_manager_buf)
+        imgui.PopItemWidth()
+        imgui.SameLine()
+        if imgui.Button(fa.ICON_PLUS .. u8" Добавить##add_mgr", imgui.ImVec2(110, 24)) then
+            local nk = u8:decode(ad_new_manager_buf.v):gsub("%s+", ""):lower()
+            if nk ~= "" then
+                ad_tasks_data.managers[nk] = true
+                ad_new_manager_buf.v = ""
+                pushAdTasksToGithub("Список замов обновлён!")
+            end
+        end
+        imgui.Spacing()
+
+        imgui.BeginChild("mgr_list_scroll", imgui.ImVec2(-1, 200), true)
+        for k, _ in pairs(AD_MANAGERS) do
+            imgui.TextColored(t.textDim, "  " .. k .. u8" (встроенный)")
+        end
+        local toDel = nil
+        for k, v in pairs(ad_tasks_data.managers or {}) do
+            if v then
+                imgui.Text("  " .. k)
+                imgui.SameLine(300)
+                if imgui.SmallButton(fa.ICON_TRASH .. "##del_mgr_" .. k) then
+                    toDel = k
+                end
+            end
+        end
+        if toDel then
+            ad_tasks_data.managers[toDel] = nil
+            pushAdTasksToGithub("Зам удалён!")
+        end
+        imgui.EndChild()
+        imgui.EndPopup()
+    end
+end
+
+-- ---------- Редактор доступов на GitHub ----------
+ad_access_tab_idx      = 1
+ad_access_updating     = false
+ad_access_add_buf      = imgui.ImBuffer("", 40)
+ad_access_search_buf   = imgui.ImBuffer("", 40)
+ad_access_confirm_open = false
+ad_access_confirm_idx  = nil
+ad_access_confirm_nick = ""
+
+AD_PROTECTED_ACCESS_NICKS = {
+    ["winfered_brown"] = true,
+    ["brooks_wade"]    = true,
+    ["sean_verstein"]  = true,
+}
+
+AD_ACCESS_FILES = {
+    { key = "advertising",   label = u8"Рекламщики", file = "access_advertising.txt" },
+    { key = "curators",      label = u8"Кураторы",   file = "access_curators.txt" },
+    { key = "photographers", label = u8"Фотографы",  file = "access_photographers.txt" },
+    { key = "actors",        label = u8"Актёры",     file = "access_actors.txt" },
+}
+
+function pushAccessListToGithub(sectionKey, onDoneMsg)
+    if ad_access_updating then return end
+    local token = getEffectiveGithubToken()
+    if token == "" then
+        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Нет GitHub токена для редактирования доступов.', -1)
+        return
+    end
+    ad_access_updating = true
+    showToast("Сохранение доступов на GitHub...")
+
+    lua_thread.create(function()
+        local filename = "access_" .. sectionKey .. ".txt"
+        local apiUrl = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/" .. filename
+
+        local ok_get, get_resp = pcall(requests.get, apiUrl, {
+            headers = {
+                ["Authorization"] = "Bearer " .. token,
+                ["User-Agent"]    = "TRPcomm-Manager",
+                ["Accept"]        = "application/vnd.github.v3+json",
+            },
+            timeout = 10
+        })
+
+        local sha = nil
+        if ok_get and get_resp then
+            if get_resp.status_code == 200 then
+                local ok_j, info = pcall(cjson.decode, get_resp.text or "")
+                if ok_j and info and info.sha then sha = info.sha end
+            elseif get_resp.status_code ~= 404 then
+                ad_access_updating = false
+                local pref = token:sub(1, 6)
+                sampAddChatMessage(string.format('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка чтения файла доступов (%s) [len=%d, pref=%s].', tostring(get_resp.status_code), #token, pref), -1)
+                print("[TRPcomm GitHub 401 debug] body=" .. tostring(get_resp.text))
+                return
+            end
+        else
+            ad_access_updating = false
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка подключения к GitHub API.', -1)
+            return
+        end
+
+        local list = access_lists[sectionKey] or {}
+        local rawText = table.concat(list, "\n") .. "\n"
+        local b64_mod = require 'base64'
+        local payload = {
+            message = "Update " .. filename .. " via TRPcomm by " .. (clientName or "Dev"),
+            content = b64_mod.encode(rawText),
+            branch  = "main",
+        }
+        if sha then payload.sha = sha end
+
+        local ok_put, put_resp = pcall(requests.put, apiUrl, {
+            headers = {
+                ["Authorization"] = "Bearer " .. token,
+                ["User-Agent"]    = "TRPcomm-Manager",
+                ["Content-Type"]  = "application/json",
+                ["Accept"]        = "application/vnd.github.v3+json",
+            },
+            data = cjson.encode(payload),
+            timeout = 15,
+        })
+
+        ad_access_updating = false
+        if ok_put and put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
+            local msg = onDoneMsg or ("Файл " .. filename .. " обновлён!")
+            showToast(msg)
+            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. msg, -1)
+        else
+            local code = ok_put and put_resp and tostring(put_resp.status_code) or "сеть"
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения доступов (' .. code .. ').', -1)
+        end
+    end)
+end
+
+function drawHRAccessTab(t)
+    local curSec = AD_ACCESS_FILES[1] -- только Рекламщики (access_advertising.txt)
+    imgui.TextColored(t.accent, fa.ICON_KEY .. u8" Доступы рекламщиков (access_advertising.txt)")
+    imgui.SameLine(imgui.GetWindowWidth() - 140)
+    if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##acc_ref", imgui.ImVec2(120, 26)) then
+        loadAccessList(curSec.key)
+        showToast("Список обновляется...")
+    end
+    imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+
+    -- Добавление ника и поиск
+    imgui.Text(u8"Добавить ник в " .. u8(curSec.file) .. ":")
+    imgui.PushItemWidth(200)
+    imgui.InputText("##acc_add_nick", ad_access_add_buf)
+    imgui.PopItemWidth()
+    imgui.SameLine()
+    if imgui.Button(fa.ICON_PLUS .. u8" Выдать доступ##acc_add_btn", imgui.ImVec2(135, 24)) then
+        local newNick = u8:decode(ad_access_add_buf.v):gsub("%s+", "")
+        if newNick == "" then
+            showToast("Введите ник игрока!")
+        elseif not newNick:match("^[A-Za-z][A-Za-z]+_[A-Za-z][A-Za-z]+$") then
+            showToast("Неверный формат! Нужен РП-ник: Name_Surname (только латиница, без цифр).")
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка: ник должен быть в формате {5B85C4}Name_Surname{FFFFFF} (только латиница, без цифр).', -1)
+        else
+            local list = access_lists[curSec.key] or {}
+            local exists = false
+            for _, v in ipairs(list) do
+                if v:lower() == newNick:lower() then exists = true; break end
+            end
+            if exists then
+                showToast("Этот ник уже есть в списке!")
+            else
+                list[#list + 1] = newNick
+                access_lists[curSec.key] = list
+                ad_access_add_buf.v = ""
+                pushAccessListToGithub(curSec.key, "Доступ выдан: " .. newNick)
+            end
+        end
+    end
+
+    imgui.SameLine(imgui.GetWindowWidth() - 245)
+    imgui.AlignTextToFramePadding()
+    imgui.Text(u8"Поиск:")
+    imgui.SameLine()
+    imgui.PushItemWidth(165)
+    imgui.InputText("##acc_search", ad_access_search_buf)
+    imgui.PopItemWidth()
+
+    imgui.Spacing()
+
+    local list = access_lists[curSec.key] or {}
+    local q = ad_access_search_buf.v:lower():gsub("%s+", "")
+    imgui.TextColored(t.textDim, string.format(u8"Всего в списке %s: %d чел.", curSec.file, #list))
+
+    local availH = math.max(180, imgui.GetContentRegionAvail().y)
+    imgui.BeginChild("AccessListBox", imgui.ImVec2(-1, availH), true)
+    local dl = imgui.GetWindowDrawList()
+    local mp = imgui.GetMousePos()
+    local rowIdx = 0
+    for i, nick in ipairs(list) do
+        local lowNick = tostring(nick):lower()
+        if q == "" or lowNick:find(q, 1, true) then
+            rowIdx = rowIdx + 1
+            imgui.PushID("acc_row_" .. i)
+            local p = imgui.GetCursorScreenPos()
+            local rowW = imgui.GetWindowWidth() - 24
+            local rowH = 26
+            local isRowHov = (mp.x >= p.x and mp.x <= p.x + rowW and mp.y >= p.y and mp.y <= p.y + rowH)
+
+            local bgCol
+            if isRowHov then
+                bgCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.26))
+            elseif (rowIdx % 2) == 0 then
+                bgCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1.0, 1.0, 1.0, 0.04))
+            else
+                bgCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.0, 0.0, 0.0, 0.12))
+            end
+            dl:AddRectFilled(p, imgui.ImVec2(p.x + rowW, p.y + rowH), bgCol, 4.0)
+            dl:AddLine(imgui.ImVec2(p.x, p.y + rowH), imgui.ImVec2(p.x + rowW, p.y + rowH),
+                imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1.0, 1.0, 1.0, 0.06)))
+
+            imgui.SetCursorScreenPos(imgui.ImVec2(p.x + 8, p.y + 4))
+            imgui.TextColored(t.textDim, string.format("%2d.", i))
+            imgui.SameLine(p.x + 36 - imgui.GetWindowPos().x + imgui.GetScrollX())
+            imgui.Text(tostring(nick))
+
+            imgui.SetCursorScreenPos(imgui.ImVec2(p.x + rowW - 102, p.y + 2))
+            if AD_PROTECTED_ACCESS_NICKS[lowNick] then
+                imgui.TextColored(t.textDim, fa.ICON_LOCK .. u8" Защищён")
+            else
+                imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.55, 0.18, 0.20, 0.85))
+                imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.75, 0.24, 0.26, 1.0))
+                if imgui.Button(fa.ICON_TRASH .. u8" Удалить", imgui.ImVec2(92, 22)) then
+                    ad_access_confirm_idx  = i
+                    ad_access_confirm_nick = tostring(nick)
+                    ad_access_confirm_open = true
+                end
+                imgui.PopStyleColor(2)
+            end
+            imgui.SetCursorScreenPos(imgui.ImVec2(p.x, p.y + rowH + 1))
+            imgui.PopID()
+        end
+    end
+    imgui.EndChild()
+
+    if ad_access_confirm_open then
+        imgui.OpenPopup(u8"##acc_del_confirm")
+        imgui.SetNextWindowSize(imgui.ImVec2(315, 96), imgui.Cond.Always)
+        if imgui.BeginPopupModal(u8"##acc_del_confirm", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
+            imgui.TextColored(t.accent, fa.ICON_EXCLAMATION_TRIANGLE .. u8" Подтверждение удаления")
+            imgui.Separator(); imgui.Spacing()
+            imgui.Text(u8"Удалить доступ у игрока " .. tostring(ad_access_confirm_nick) .. "?")
+            imgui.Spacing()
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.65, 0.18, 0.20, 0.90))
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.85, 0.24, 0.26, 1.0))
+            if imgui.Button(fa.ICON_TRASH .. u8" Да, удалить##acc_conf_yes", imgui.ImVec2(150, 26)) then
+                if ad_access_confirm_idx and list[ad_access_confirm_idx] then
+                    local removedNick = list[ad_access_confirm_idx]
+                    if not AD_PROTECTED_ACCESS_NICKS[tostring(removedNick):lower()] then
+                        table.remove(list, ad_access_confirm_idx)
+                        access_lists[curSec.key] = list
+                        pushAccessListToGithub(curSec.key, "Доступ удалён: " .. tostring(removedNick))
+                    end
+                end
+                ad_access_confirm_open = false
+                ad_access_confirm_idx  = nil
+                ad_access_confirm_nick = ""
+                imgui.CloseCurrentPopup()
+            end
+            imgui.PopStyleColor(2)
+            imgui.SameLine()
+            if imgui.Button(u8"Отмена##acc_conf_no", imgui.ImVec2(110, 26)) then
+                ad_access_confirm_open = false
+                ad_access_confirm_idx  = nil
+                ad_access_confirm_nick = ""
+                imgui.CloseCurrentPopup()
+            end
+            imgui.EndPopup()
+        end
+    end
+end
+
+function isDevNick()
+    local low = clientName and clientName:lower() or ""
+    return (low == "brooks_wade" or low == "sean_verstein")
+end
+
+function hasGithubToken()
+    return isDevNick()
+end
+
+-- ---------- Вкладка "Задачи" ----------
+function drawHRTasksTab(t)
+    local isMgr = hasGithubToken()
+
+    -- Верхняя панель
+    imgui.TextColored(t.accent, fa.ICON_TASKS .. u8" Задачи для рекламщиков")
+    imgui.SameLine(imgui.GetWindowWidth() - (isMgr and 290 or 140))
+    if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##refresh_tasks", imgui.ImVec2(115, 26)) then
+        fetchAdTasks(true)
+        wait(200)
+        if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(true) end
+        showToast("Задачи обновляются...")
+    end
+    if isMgr then
+        imgui.SameLine()
+        if imgui.Button(fa.ICON_PLUS .. u8" Новая задача##new_task_btn", imgui.ImVec2(145, 26)) then
+            openTaskModal(nil)
+        end
+    end
+    imgui.Spacing()
+
+    -- Плашка текущего статуса выполнения
+    if ad_task_runner.active then
+        local activeTask = findTaskById(ad_task_runner.task_id)
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(0.10, 0.24, 0.16, 0.65))
+        imgui.BeginChild("ActiveTaskBanner", imgui.ImVec2(-1, 70), true)
+            imgui.TextColored(imgui.ImVec4(0.35, 0.95, 0.55, 1.0), fa.ICON_PLAY_CIRCLE .. u8" Активна: " .. (activeTask and activeTask.title or u8"Задача"))
+            imgui.SameLine(imgui.GetWindowWidth() - 140)
+            if imgui.Button(fa.ICON_STOP .. u8" Остановить##stop_task_btn", imgui.ImVec2(115, 24)) then
+                stopAdTask("Выполнение задачи остановлено.")
+            end
+            imgui.Text(u8"Статус: " .. (ad_task_runner.last_status_msg or u8"—"))
+            imgui.TextColored(t.textDim, string.format(
+                u8"Сессия: отправлено %d | прошло %d | /cancel ad: %d | отклонено: %d",
+                ad_task_runner.session_sent, ad_task_runner.session_published,
+                ad_task_runner.session_cancelled, ad_task_runner.session_rejected
+            ))
+        imgui.EndChild()
+        imgui.PopStyleColor()
+        imgui.Spacing()
+    end
+
+    local tasks = ad_tasks_data.tasks or {}
+    if #tasks == 0 then
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
+        imgui.BeginChild("NoTasksCard", imgui.ImVec2(-1, 60), true)
+            imgui.SetCursorPos(imgui.ImVec2(16, 20))
+            imgui.TextColored(t.textDim, fa.ICON_INFO_CIRCLE .. u8"  Список задач от куратора пока пуст.")
+        imgui.EndChild()
+        imgui.PopStyleColor()
+        return
+    end
+
+    local deleteTaskIdx = nil
+    for i, task in ipairs(tasks) do
+        local isThisActive = ad_task_runner.active and ad_task_runner.task_id == task.id
+        local isEnabled = (task.enabled ~= false)
+        imgui.PushID("task_card_" .. i)
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, isThisActive and imgui.ImVec4(t.button.x, t.button.y, t.button.z, 0.35) or imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.60))
+        local hasComment = (task.comment and task.comment ~= "")
+        imgui.BeginChild("TaskCard_" .. i, imgui.ImVec2(-1, hasComment and 98 or 80), true)
+            local badge = isEnabled and u8"[Активна]" or u8"[Выключена]"
+            local badgeCol = isEnabled and imgui.ImVec4(0.35, 0.90, 0.55, 1.0) or t.textDim
+            imgui.TextColored(badgeCol, badge)
+            imgui.SameLine()
+            imgui.TextColored(t.text, tostring(task.title or u8"Без названия"))
+
+            -- Кнопки справа
+            local rightX = imgui.GetWindowWidth() - (isMgr and 255 or 135)
+            imgui.SameLine(rightX)
+            if isThisActive then
+                if imgui.Button(fa.ICON_STOP .. u8" Стоп##stop_" .. i, imgui.ImVec2(115, 24)) then
+                    stopAdTask("Задача остановлена.")
+                end
+            else
+                if isEnabled then
+                    if imgui.Button(fa.ICON_PLAY .. u8" Включить##start_" .. i, imgui.ImVec2(115, 24)) then
+                        startAdTask(task)
+                    end
+                else
+                    imgui.TextColored(t.textDim, u8"Отключено")
+                end
+            end
+
+            if isMgr then
+                imgui.SameLine()
+                if imgui.Button(fa.ICON_PENCIL .. "##edit_" .. i, imgui.ImVec2(28, 24)) then
+                    openTaskModal(task)
+                end
+                imgui.SameLine()
+                if imgui.Button((isEnabled and fa.ICON_PAUSE or fa.ICON_CHECK) .. "##tog_" .. i, imgui.ImVec2(28, 24)) then
+                    task.enabled = not isEnabled
+                    pushAdTasksToGithub("Статус задачи обновлён!")
+                end
+                imgui.SameLine()
+                if imgui.Button(fa.ICON_TRASH .. "##del_" .. i, imgui.ImVec2(28, 24)) then
+                    deleteTaskIdx = i
+                end
+            end
+
+            local dispIntMin = tonumber(task.interval_min) or math.max(1, math.floor((tonumber(task.city_interval_sec) or 60) / 60))
+            imgui.TextColored(t.accent, string.format(
+                u8"Города: %s   |   Время: %s - %s МСК   |   Интервал: %d мин   |   /cancel ad: %dс",
+                formatCitiesLabel(task.cities),
+                tostring(task.time_from or "00:00"), tostring(task.time_to or "23:59"),
+                dispIntMin,
+                tonumber(task.cancel_timeout_sec) or 30
+            ))
+
+            local previewText = (task.texts and task.texts[1]) or ""
+            if task.texts and #task.texts > 1 then
+                previewText = previewText .. string.format(u8"  (+ ещё %d вар.)", #task.texts - 1)
+            end
+            imgui.TextColored(t.textDim, u8"Текст: " .. previewText)
+            if hasComment then
+                imgui.PushTextWrapPos(imgui.GetWindowWidth() - 20)
+                imgui.TextColored(imgui.ImVec4(0.95, 0.80, 0.35, 1.0), fa.ICON_COMMENT_O .. u8" Комментарий: " .. tostring(task.comment))
+                imgui.PopTextWrapPos()
+            end
+        imgui.EndChild()
+        imgui.PopStyleColor()
+        imgui.PopID()
+        imgui.Spacing()
+    end
+
+    if deleteTaskIdx then
+        table.remove(ad_tasks_data.tasks, deleteTaskIdx)
+        pushAdTasksToGithub("Задача удалена!")
+    end
+end
+
+-- ---------- Вкладка "Контроль" (для куратора и замов) ----------
+function drawHRControlTab(t)
+    local dl = imgui.GetWindowDrawList()
+    local mp = imgui.GetMousePos()
+
+    -- Заголовок + кнопка Обновить
+    imgui.TextColored(t.accent, fa.ICON_EYE .. u8" КОНТРОЛЬ РЕКЛАМЩИКОВ")
+    imgui.SameLine()
+    imgui.TextColored(t.textDim, u8"(Google Таблица)")
+    imgui.SameLine(imgui.GetWindowWidth() - 145)
+    imgui.PushStyleColor(imgui.Col.Button, t.button)
+    imgui.PushStyleColor(imgui.Col.ButtonHovered, t.buttonHov)
+    if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##ctrl_ref", imgui.ImVec2(125, 26)) then
+        fetchAdControlSummary()
+    end
+    imgui.PopStyleColor(2)
+    imgui.Spacing()
+
+    -- Карточка фильтров
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.65))
+    imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
+    imgui.BeginChild("CtrlFilterCard", imgui.ImVec2(-1, 46), true)
+        imgui.AlignTextToFramePadding()
+
+        -- Выбор игрока из списка доступов
+        imgui.TextColored(t.textDim, fa.ICON_USER .. u8" Игрок:")
+        imgui.SameLine()
+        local nickBtnLabel = (ad_control_selected_nick ~= "" and ad_control_selected_nick or u8"Все игроки") .. "  " .. fa.ICON_CARET_DOWN .. "##ctrl_nick_drop"
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.95))
+        if imgui.Button(nickBtnLabel, imgui.ImVec2(165, 24)) then
+            imgui.OpenPopup("##ctrl_nick_popup")
+        end
+        imgui.PopStyleColor()
+
+        if imgui.BeginPopup("##ctrl_nick_popup") then
+            imgui.PushItemWidth(180)
+            imgui.InputText("##ctrl_pop_search", ad_control_filter_nick)
+            imgui.PopItemWidth()
+            imgui.Separator()
+            if imgui.Selectable(u8"Все игроки", ad_control_selected_nick == "") then
+                ad_control_selected_nick = ""
+                imgui.CloseCurrentPopup()
+            end
+            local seen = {}
+            local qPop = ad_control_filter_nick.v:lower():gsub("%s+", "")
+            local advList = access_lists["advertising"] or {}
+            imgui.BeginChild("##ctrl_pop_scroll", imgui.ImVec2(190, 210), false)
+            for _, nk in ipairs(advList) do
+                local low = tostring(nk):lower()
+                if not seen[low] then
+                    seen[low] = true
+                    if qPop == "" or low:find(qPop, 1, true) then
+                        if imgui.Selectable(tostring(nk), ad_control_selected_nick:lower() == low) then
+                            ad_control_selected_nick = tostring(nk)
+                            imgui.CloseCurrentPopup()
+                        end
+                    end
+                end
+            end
+            for _, lg in ipairs(ad_control_logs or {}) do
+                local nk = tostring(lg.nick or "")
+                local low = nk:lower()
+                if nk ~= "" and not seen[low] then
+                    seen[low] = true
+                    if qPop == "" or low:find(qPop, 1, true) then
+                        if imgui.Selectable(nk .. u8" (лог)", ad_control_selected_nick:lower() == low) then
+                            ad_control_selected_nick = nk
+                            imgui.CloseCurrentPopup()
+                        end
+                    end
+                end
+            end
+            imgui.EndChild()
+            imgui.EndPopup()
+        end
+
+        imgui.SameLine(0, 12)
+        imgui.TextColored(t.textDim, fa.ICON_CALENDAR .. u8" Дата:")
+        imgui.SameLine()
+        imgui.PushItemWidth(84)
+        if imgui.InputText("##ctrl_fdate", ad_control_filter_date) then
+            if ad_control_filter_date.v:gsub("%s+", "") ~= "" then
+                ad_control_week_mode = false
+            end
+        end
+        imgui.PopItemWidth()
+        imgui.SameLine(0, 4)
+        if imgui.SmallButton(fa.ICON_CALENDAR .. u8" Выбрать##ctrl_cal_btn") then
+            imgui.OpenPopup("##ctrl_cal_popup")
+        end
+
+        if imgui.BeginPopup("##ctrl_cal_popup") then
+            local nowMsk = os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0)
+            local todayT = os.date("!*t", nowMsk)
+            local calYear, calMonth = todayT.year, todayT.month
+            local firstWd = (tonumber(os.date("%w", os.time({ year = calYear, month = calMonth, day = 1, hour = 12 }))) + 6) % 7
+            local nm, ny = calMonth + 1, calYear
+            if nm > 12 then nm = 1; ny = calYear + 1 end
+            local totalDays = tonumber(os.date("%d", os.time({ year = ny, month = nm, day = 1, hour = 12 }) - 86400))
+            local minAllowedTs = os.time({ year = todayT.year, month = todayT.month, day = todayT.day, hour = 0, min = 0, sec = 0 }) - 6 * 86400
+            local maxAllowedTs = os.time({ year = todayT.year, month = todayT.month, day = todayT.day, hour = 23, min = 59, sec = 59 })
+
+            local mNames = { u8"Январь", u8"Февраль", u8"Март", u8"Апрель", u8"Май", u8"Июнь", u8"Июль", u8"Август", u8"Сентябрь", u8"Октябрь", u8"Ноябрь", u8"Декабрь" }
+            imgui.TextColored(t.accent, string.format("%s %d", mNames[calMonth] or "", calYear))
+            imgui.TextColored(t.textDim, u8"Доступен выбор только за последние 7 дней")
+            imgui.Separator()
+
+            local wdNames = { u8"Пн", u8"Вт", u8"Ср", u8"Чт", u8"Пт", u8"Сб", u8"Вс" }
+            for w = 1, 7 do
+                imgui.Button(wdNames[w] .. "##wdh_" .. w, imgui.ImVec2(28, 18))
+                if w < 7 then imgui.SameLine(0, 2) end
+            end
+
+            local cell = 0
+            for _ = 1, firstWd do
+                imgui.Dummy(imgui.ImVec2(28, 24))
+                cell = cell + 1
+                if cell % 7 ~= 0 then imgui.SameLine(0, 2) end
+            end
+
+            for dayNum = 1, totalDays do
+                local cellTs = os.time({ year = calYear, month = calMonth, day = dayNum, hour = 12, min = 0, sec = 0 })
+                local allowed = (cellTs >= minAllowedTs and cellTs <= maxAllowedTs)
+                local dateStr = string.format("%02d.%02d.%04d", dayNum, calMonth, calYear)
+                local isSel = (not ad_control_week_mode and ad_control_filter_date.v == dateStr)
+
+                if not allowed then
+                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.10, 0.12, 0.16, 0.35))
+                    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.10, 0.12, 0.16, 0.35))
+                    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.45, 0.48, 0.55, 0.45))
+                elseif isSel then
+                    imgui.PushStyleColor(imgui.Col.Button, t.accent)
+                    imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+                    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+                else
+                    imgui.PushStyleColor(imgui.Col.Button, t.frameBg)
+                    imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+                    imgui.PushStyleColor(imgui.Col.Text, t.text)
+                end
+
+                if imgui.Button(tostring(dayNum) .. "##cald_" .. dayNum, imgui.ImVec2(28, 24)) then
+                    if allowed then
+                        ad_control_filter_date.v = dateStr
+                        ad_control_week_mode = false
+                        imgui.CloseCurrentPopup()
+                    end
+                end
+                imgui.PopStyleColor(3)
+
+                cell = cell + 1
+                if cell % 7 ~= 0 and dayNum < totalDays then
+                    imgui.SameLine(0, 2)
+                end
+            end
+            imgui.EndPopup()
+        end
+
+        imgui.SameLine(0, 4)
+        local nowD = os.date("!*t", os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0))
+        local todayStr = string.format("%02d.%02d.%04d", nowD.day, nowD.month, nowD.year)
+        local isToday = (ad_control_filter_date.v == todayStr)
+        if isToday then imgui.PushStyleColor(imgui.Col.Button, t.accent) end
+        if imgui.SmallButton(u8"Сегодня##ctrl_today") then
+            ad_control_filter_date.v = todayStr
+            ad_control_week_mode = false
+        end
+        if isToday then imgui.PopStyleColor() end
+
+        imgui.SameLine(0, 14)
+        imgui.TextColored(t.textDim, fa.ICON_CLOCK_O .. u8" Время:")
+        imgui.SameLine()
+        imgui.PushItemWidth(46)
+        imgui.InputText("##ctrl_ftfrom", ad_control_filter_tfrom)
+        imgui.PopItemWidth()
+        imgui.SameLine(0, 3)
+        imgui.Text("-")
+        imgui.SameLine(0, 3)
+        imgui.PushItemWidth(46)
+        imgui.InputText("##ctrl_ftto", ad_control_filter_tto)
+        imgui.PopItemWidth()
+    imgui.EndChild()
+    imgui.PopStyleVar()
+    imgui.PopStyleColor()
+    imgui.Spacing()
+
+    if ad_control_loading then
+        imgui.TextColored(t.accent, fa.ICON_SPINNER .. u8" Загрузка отчёта из Google Таблицы...")
+        return
+    end
+    if ad_control_error then
+        imgui.TextColored(imgui.ImVec4(1.0, 0.45, 0.45, 1.0), ad_control_error)
+        return
+    end
+
+    -- Фильтрация данных
+    local fDate = ad_control_filter_date.v:gsub("%s+", "")
+    local fNick = ad_control_selected_nick:lower():gsub("%s+", "")
+    local fh, fm = ad_control_filter_tfrom.v:match("^(%d+):(%d+)")
+    local th, tm = ad_control_filter_tto.v:match("^(%d+):(%d+)")
+    local fromMin = (tonumber(fh) or 0) * 60 + (tonumber(fm) or 0)
+    local toMin   = (tonumber(th) or 23) * 60 + (tonumber(tm) or 59)
+
+    local nowMskTs = os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0)
+    local nowMskT  = os.date("!*t", nowMskTs)
+    local weekMinTs = os.time({ year = nowMskT.year, month = nowMskT.month, day = nowMskT.day, hour = 0, min = 0, sec = 0 }) - 6 * 86400
+
+    local filteredLogs = {}
+    local playerMap = {}
+    local taskMap = {}
+    local kpiTotal, kpiPub, kpiCanc = 0, 0, 0
+
+    for _, lg in ipairs(ad_control_logs or {}) do
+        local dStr = tostring(lg.date_msk or "")
+        local tStr = tostring(lg.time_msk or "")
+        local nk   = tostring(lg.nick or "Unknown")
+        local okDate = true
+        if fDate ~= "" then
+            okDate = (dStr == fDate)
+        elseif ad_control_week_mode then
+            local ld, lm, ly = dStr:match("^(%d%d)%.(%d%d)%.(%d%d%d%d)$")
+            if ld and lm and ly then
+                local lTs = os.time({ year = tonumber(ly), month = tonumber(lm), day = tonumber(ld), hour = 12, min = 0, sec = 0 })
+                okDate = (lTs >= weekMinTs)
+            end
+        end
+        local okNick = (fNick == "" or nk:lower() == fNick)
+        local okTime = true
+        local lh, lm = tStr:match("^(%d+):(%d+)")
+        if lh and lm then
+            local curMin = tonumber(lh) * 60 + tonumber(lm)
+            okTime = (curMin >= fromMin and curMin <= toMin)
+        end
+        if okDate and okNick and okTime then
+            filteredLogs[#filteredLogs + 1] = lg
+            local st = tostring(lg.status or "sent")
+            kpiTotal = kpiTotal + 1
+            if st == "published" then kpiPub = kpiPub + 1
+            elseif st == "cancelled" then kpiCanc = kpiCanc + 1 end
+
+            local p = playerMap[nk]
+            if not p then
+                p = { nick = nk, published = 0, sent = 0, cancelled = 0, rejected = 0, total = 0, last_time = "" }
+                playerMap[nk] = p
+            end
+            p.total = p.total + 1
+            if st == "published" then p.published = p.published + 1
+            elseif st == "cancelled" then p.cancelled = p.cancelled + 1
+            elseif st == "rejected" then p.rejected = p.rejected + 1
+            else p.sent = p.sent + 1 end
+            if p.last_time == "" then p.last_time = (dStr .. " " .. tStr):gsub("^%s+", "") end
+
+            local tTitle = tostring(lg.task_title or u8"Без задачи")
+            if tTitle == "" then tTitle = u8"Без задачи" end
+            local tk = taskMap[tTitle]
+            if not tk then
+                tk = { title = tTitle, published = 0, sent = 0, cancelled = 0, rejected = 0, total = 0 }
+                taskMap[tTitle] = tk
+            end
+            tk.total = tk.total + 1
+            if st == "published" then tk.published = tk.published + 1
+            elseif st == "cancelled" then tk.cancelled = tk.cancelled + 1
+            elseif st == "rejected" then tk.rejected = tk.rejected + 1
+            else tk.sent = tk.sent + 1 end
+        end
+    end
+
+    local playerArr = {}
+    for _, v in pairs(playerMap) do playerArr[#playerArr + 1] = v end
+    table.sort(playerArr, function(a, b) return a.total > b.total end)
+
+    local taskArr = {}
+    for _, v in pairs(taskMap) do taskArr[#taskArr + 1] = v end
+    table.sort(taskArr, function(a, b) return a.total > b.total end)
+
+    local function cleanShortTime(dStr, tStr)
+        local dOut = tostring(dStr or "")
+        local tOut = tostring(tStr or "")
+        if #dOut > 12 then
+            local hhmm = dOut:match("(%d%d:%d%d)")
+            dOut = dOut:sub(1, 10)
+            if hhmm and tOut == "" then tOut = hhmm end
+        end
+        if #tOut > 8 then tOut = tOut:match("(%d%d:%d%d)") or tOut:sub(1, 8) end
+        return (dOut .. " " .. tOut):gsub("^%s+", ""):gsub("%s+$", "")
+    end
+
+    -- 4 KPI-карточки в ряд
+    local fullW = imgui.GetWindowWidth() - 32
+    local gap = 10
+    local cardW = (fullW - gap * 3) / 4
+    local function drawKpi(idx, title, valStr, colVec, icon)
+        local p = imgui.GetCursorScreenPos()
+        dl:AddRectFilled(p, imgui.ImVec2(p.x + cardW, p.y + 52),
+            imgui.ColorConvertFloat4ToU32(imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.78)), 8.0)
+        dl:AddRectFilled(p, imgui.ImVec2(p.x + 4, p.y + 52),
+            imgui.ColorConvertFloat4ToU32(colVec), 2.0)
+        dl:AddRect(p, imgui.ImVec2(p.x + cardW, p.y + 52),
+            imgui.ColorConvertFloat4ToU32(imgui.ImVec4(colVec.x, colVec.y, colVec.z, 0.35)), 8.0)
+        imgui.SetCursorScreenPos(imgui.ImVec2(p.x + 14, p.y + 8))
+        imgui.TextColored(t.textDim, icon .. " " .. title)
+        imgui.SetCursorScreenPos(imgui.ImVec2(p.x + 14, p.y + 27))
+        imgui.TextColored(colVec, valStr)
+        imgui.SetCursorScreenPos(imgui.ImVec2(p.x, p.y))
+        imgui.Dummy(imgui.ImVec2(cardW, 52))
+    end
+
+    drawKpi(1, u8"Всего записей", tostring(kpiTotal), t.accent, fa.ICON_PAPER_PLANE)
+    imgui.SameLine(0, gap)
+    drawKpi(2, u8"Прошло в эфир", tostring(kpiPub), imgui.ImVec4(0.35, 0.90, 0.55, 1.0), fa.ICON_CHECK_CIRCLE)
+    imgui.SameLine(0, gap)
+    drawKpi(3, u8"Отказ (/cancel ad)", tostring(kpiCanc), imgui.ImVec4(1.0, 0.72, 0.30, 1.0), fa.ICON_BAN)
+    imgui.SameLine(0, gap)
+    drawKpi(4, u8"Игроков в отчёте", tostring(#playerArr), imgui.ImVec4(0.65, 0.55, 0.98, 1.0), fa.ICON_USERS)
+    imgui.Spacing()
+
+    -- Две колонки: слева Игроки (58%), справа Задачи (42%)
+    local leftW = math.floor(fullW * 0.58)
+    local rightW = fullW - leftW - 10
+    local midH = 175
+
+    imgui.BeginGroup()
+        imgui.TextColored(t.accent, fa.ICON_USERS .. string.format(u8" Игроки (%d)", #playerArr))
+        imgui.BeginChild("ControlSummaryBox", imgui.ImVec2(leftW, midH), true)
+        if #playerArr == 0 then
+            imgui.TextColored(t.textDim, u8"Нет данных за выбранный период.")
+        else
+            local boxW = leftW - 22
+            for idx, row in ipairs(playerArr) do
+                local rp = imgui.GetCursorScreenPos()
+                local rh = 25
+                local isHov = (mp.x >= rp.x and mp.x <= rp.x + boxW and mp.y >= rp.y and mp.y <= rp.y + rh)
+                local bg = isHov and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.26))
+                    or ((idx % 2 == 0) and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1, 1, 1, 0.04))
+                    or imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0, 0, 0, 0.14)))
+                dl:AddRectFilled(rp, imgui.ImVec2(rp.x + boxW, rp.y + rh), bg, 4.0)
+                if isHov and imgui.IsMouseClicked(0) then
+                    ad_control_selected_nick = (ad_control_selected_nick == row.nick) and "" or row.nick
+                end
+
+                imgui.SetCursorScreenPos(imgui.ImVec2(rp.x + 8, rp.y + 4))
+                imgui.TextColored(t.textDim, string.format("%d.", idx))
+                imgui.SameLine(0, 6)
+                imgui.TextColored(t.text, row.nick)
+                imgui.SameLine(rp.x + boxW - 210 - imgui.GetWindowPos().x + imgui.GetScrollX())
+                imgui.TextColored(imgui.ImVec4(0.35, 0.90, 0.55, 1.0), string.format(u8"Прошло:%d", row.published))
+                imgui.SameLine(0, 10)
+                imgui.TextColored(imgui.ImVec4(1.0, 0.72, 0.30, 1.0), string.format(u8"Отказ:%d", row.cancelled))
+                imgui.SameLine(0, 10)
+                imgui.TextColored(t.textDim, string.format(u8"Всего:%d", row.total))
+                imgui.SetCursorScreenPos(imgui.ImVec2(rp.x, rp.y + rh + 2))
+            end
+        end
+        imgui.EndChild()
+    imgui.EndGroup()
+
+    imgui.SameLine(0, 10)
+
+    imgui.BeginGroup()
+        imgui.TextColored(t.accent, fa.ICON_TASKS .. string.format(u8" Задачи (%d)", #taskArr))
+        imgui.BeginChild("ControlTasksBox", imgui.ImVec2(rightW, midH), true)
+        if #taskArr == 0 then
+            imgui.TextColored(t.textDim, u8"Нет записей по задачам.")
+        else
+            local tBoxW = rightW - 22
+            for idx, tk in ipairs(taskArr) do
+                local tp = imgui.GetCursorScreenPos()
+                local thH = 38
+                local bg = (idx % 2 == 0) and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1, 1, 1, 0.04))
+                    or imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0, 0, 0, 0.14))
+                dl:AddRectFilled(tp, imgui.ImVec2(tp.x + tBoxW, tp.y + thH), bg, 4.0)
+                imgui.SetCursorScreenPos(imgui.ImVec2(tp.x + 8, tp.y + 4))
+                imgui.TextColored(t.text, tk.title)
+                imgui.SetCursorScreenPos(imgui.ImVec2(tp.x + 8, tp.y + 20))
+                imgui.TextColored(imgui.ImVec4(0.35, 0.90, 0.55, 1.0), string.format(u8"Прошло: %d", tk.published))
+                imgui.SameLine(0, 12)
+                imgui.TextColored(imgui.ImVec4(1.0, 0.72, 0.30, 1.0), string.format(u8"Отказ: %d", tk.cancelled))
+                imgui.SameLine(0, 12)
+                imgui.TextColored(t.textDim, string.format(u8"Всего: %d", tk.total))
+                imgui.SetCursorScreenPos(imgui.ImVec2(tp.x, tp.y + thH + 3))
+            end
+        end
+        imgui.EndChild()
+    imgui.EndGroup()
+
+    imgui.Spacing()
+
+    -- Нижний блок: Журнал отправок
+    imgui.TextColored(t.accent, fa.ICON_LIST_ALT .. string.format(u8" Журнал отправок (%d)", #filteredLogs))
+    if ad_control_selected_nick ~= "" then
+        imgui.SameLine()
+        imgui.TextColored(t.textDim, u8"— фильтр: " .. ad_control_selected_nick)
+    end
+    local logsH = math.max(160, imgui.GetContentRegionAvail().y)
+    imgui.BeginChild("ControlLogsBox", imgui.ImVec2(-1, logsH), true)
+    if #filteredLogs == 0 then
+        imgui.TextColored(t.textDim, u8"Журнал за выбранный период пуст.")
+    else
+        local lBoxW = fullW - 22
+        for idx, lg in ipairs(filteredLogs) do
+            local st = tostring(lg.status or "")
+            local col = t.accent
+            local statusLabel = u8"Очередь | Отказ: Нет"
+            if st == "published" then
+                col = imgui.ImVec4(0.35, 0.90, 0.55, 1.0)
+                statusLabel = u8"Прошло | Отказ: Нет"
+            elseif st == "cancelled" then
+                col = imgui.ImVec4(1.0, 0.72, 0.30, 1.0)
+                statusLabel = u8"Отказ: Да (/cancel ad)"
+            elseif st == "rejected" then
+                col = imgui.ImVec4(1.0, 0.40, 0.40, 1.0)
+                statusLabel = u8"Отклонено"
+            end
+            local lp = imgui.GetCursorScreenPos()
+            local lhH = 24
+            local bg = (idx % 2 == 0) and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1, 1, 1, 0.03))
+                or imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0, 0, 0, 0.12))
+            dl:AddRectFilled(lp, imgui.ImVec2(lp.x + lBoxW, lp.y + lhH), bg, 4.0)
+            dl:AddRectFilled(lp, imgui.ImVec2(lp.x + 3, lp.y + lhH), imgui.ColorConvertFloat4ToU32(col), 1.0)
+
+            local dtStr = cleanShortTime(lg.date_msk, lg.time_msk)
+            imgui.SetCursorScreenPos(imgui.ImVec2(lp.x + 10, lp.y + 4))
+            imgui.TextColored(col, string.format(
+                "[%s] %s (%s) | %s | %s: %s",
+                dtStr,
+                tostring(lg.nick or ""), tostring(lg.city or ""),
+                statusLabel,
+                tostring(lg.task_title or ""), tostring(lg.text or "")
+            ))
+            if imgui.IsItemHovered() then
+                imgui.SetTooltip(u8"Игрок: " .. tostring(lg.nick or "") .. "\n" .. tostring(lg.text or ""))
+            end
+            imgui.SetCursorScreenPos(imgui.ImVec2(lp.x, lp.y + lhH + 2))
+        end
+    end
+    imgui.EndChild()
+end
 local function drawHRAdsTab(t)
     local dl = imgui.GetWindowDrawList()
 
@@ -2291,7 +4008,7 @@ local function drawHRAdsTab(t)
     end
 
     if #ads_list == 0 then
-        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(0.12, 0.15, 0.22, 0.45))
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
         imgui.BeginChild("AdEmptyCard", imgui.ImVec2(-1, 55), true)
             imgui.SetCursorPos(imgui.ImVec2(16, 18))
             imgui.TextColored(t.textDim, fa.ICON_INFO_CIRCLE .. u8"  Список пуст. Нажмите «+ Добавить», чтобы создать заготовки объявлений.")
@@ -2313,7 +4030,7 @@ local function drawHRAdsTab(t)
 
             -- 1. Фоновая карточка строки
             local bgAlpha = ad.enabled and 0.45 or 0.20
-            local rowBgCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.13, 0.17, 0.25, bgAlpha))
+            local rowBgCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, bgAlpha))
             dl:AddRectFilled(p, imgui.ImVec2(p.x + rowW, p.y + rowH), rowBgCol, 7.0)
 
             -- 2. Левый акцентный цветной маркер (без скругления тонкой полоски)
@@ -2322,7 +4039,7 @@ local function drawHRAdsTab(t)
             dl:AddRectFilled(p, imgui.ImVec2(p.x + 4.0, p.y + rowH), markerCol)
 
             -- 3. Тонкая рамка карточки
-            local borderCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.24, 0.32, 0.46, 0.50))
+            local borderCol = imgui.ColorConvertFloat4ToU32(t.border)
             dl:AddRect(p, imgui.ImVec2(p.x + rowW, p.y + rowH), borderCol, 7.0)
 
             -- 4. Перехват ПКМ по всей области карточки
@@ -2373,8 +4090,8 @@ local function drawHRAdsTab(t)
 
             -- Кнопка быстрой отправки
             imgui.SetCursorScreenPos(imgui.ImVec2(p.x + rowW - 125, actionsY))
-            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.45, 0.80, 0.85))
-            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.28, 0.55, 0.95, 1.0))
+            imgui.PushStyleColor(imgui.Col.Button, t.button)
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, t.buttonHov)
             if imgui.Button(fa.ICON_BULLHORN .. u8" Послать##send_row_" .. i, imgui.ImVec2(80, 24)) then
                 if not ad_pending then
                     sendAdNow(ad.text, "manual")
@@ -2384,7 +4101,7 @@ local function drawHRAdsTab(t)
 
             -- Кнопка изменения (карандаш)
             imgui.SetCursorScreenPos(imgui.ImVec2(p.x + rowW - 36, actionsY))
-            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.18, 0.24, 0.34, 0.80))
+            imgui.PushStyleColor(imgui.Col.Button, t.frameBg)
             if imgui.Button(fa.ICON_PENCIL .. "##edit_row_" .. i, imgui.ImVec2(26, 24)) then
                 ad_edit_idx = i
                 ad_new_text.v = u8(ad.text)
@@ -2476,7 +4193,7 @@ local function drawHRAdsTab(t)
             imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
             pushed = 2
         else
-            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.13, 0.17, 0.25, 0.90))
+            imgui.PushStyleColor(imgui.Col.Button, t.frameBg)
             pushed = 1
         end
         local prefix = isAct and (fa.ICON_CHECK .. " ") or "+ "
@@ -2501,7 +4218,7 @@ local function drawHRAdsTab(t)
         imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.30, 0.80, 0.58, 1.0))
         allPushed = 2
     else
-        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.13, 0.17, 0.25, 0.90))
+        imgui.PushStyleColor(imgui.Col.Button, t.frameBg)
         allPushed = 1
     end
     local allPrefix = ad_city_all.v and (fa.ICON_CHECK .. " ") or (fa.ICON_GLOBE .. " ")
@@ -2516,8 +4233,8 @@ local function drawHRAdsTab(t)
     if ad_pending then
         imgui.TextColored(t.textDim, fa.ICON_SPINNER .. u8"  Ожидание ответа сервера...")
     else
-        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.48, 0.88, 1.0))
-        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.28, 0.58, 0.98, 1.0))
+        imgui.PushStyleColor(imgui.Col.Button, t.button)
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, t.buttonHov)
         if imgui.Button(fa.ICON_BULLHORN .. u8"  Отправить объявление сейчас##ad_send", imgui.ImVec2(260, 32)) then
             local textRaw = safeU8Decode(ad_text.v)
             if textRaw == "" then
@@ -2535,7 +4252,7 @@ local function drawHRAdsTab(t)
     --  КАРТОЧКА 3: АВТОМАТИЗАЦИЯ И РАСПИСАНИЕ
     -- ============================================================
     imgui.TextColored(t.accent, fa.ICON_REFRESH .. u8" Автоотправка по очереди")
-    if isAdManager() then
+    if isAdManager() or hasGithubToken() then
         if imgui.IsItemHovered() then
             imgui.SetTooltip(u8"[ПКМ] — управление автоотправкой (Админ)")
         end
@@ -2626,7 +4343,7 @@ local function drawHRAdsTab(t)
             imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
             pushed = 2
         else
-            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.13, 0.17, 0.25, 0.90))
+            imgui.PushStyleColor(imgui.Col.Button, t.frameBg)
             pushed = 1
         end
 
@@ -2947,8 +4664,8 @@ local function weekdayOfFirst(year, month)
 end
 
 local function fetchCalendarEvents()
-    if GCAL_ID == "ВСТАВЬ_СЮДА_CALENDAR_ID" or GCAL_API_KEY == "ВСТАВЬ_СЮДА_API_KEY" then
-        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Calendar ID / API-ключ не заданы в коде скрипта.', -1)
+    if not GCAL_ID or GCAL_ID == "" or not GCAL_API_KEY or GCAL_API_KEY == "" or GCAL_ID == "ВСТАВЬ_СЮДА_CALENDAR_ID" or GCAL_API_KEY == "ВСТАВЬ_СЮДА_API_KEY" then
+        -- GCAL_ID/API_KEY подгружаются из config.json
         return
     end
 
@@ -3043,27 +4760,68 @@ local function fetchCalendarEvents()
 end
 
 local function drawHRCalendarTab(t)
-    if calendar_loading then
-        imgui.TextColored(t.textDim, u8"Загрузка...")
-        imgui.Spacing(); imgui.Separator(); imgui.Spacing()
-    end
+    local dl = imgui.GetWindowDrawList()
+    local mp = imgui.GetMousePos()
 
     if not calendar_loaded_once then
-        imgui.TextColored(t.textDim, u8"Загрузка календаря...")
+        imgui.TextColored(t.accent, fa.ICON_SPINNER .. u8" Загрузка календаря мероприятий...")
         return
     end
 
-    -- ---------- Шапка: месяц + навигация ----------
-    if imgui.Button(fa.ICON_ARROW_LEFT .. "##cal_prev", imgui.ImVec2(30, 26)) then
+    local mskToday = os.date("!*t", os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0))
+    local todayY, todayMo, todayD = mskToday.year, mskToday.month, mskToday.day
+
+    -- ---------- Шапка: навигация + месяц + легенда ----------
+    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.15, 0.20, 0.30, 0.90))
+    imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+    if imgui.Button(fa.ICON_ARROW_LEFT .. "##cal_prev", imgui.ImVec2(32, 28)) then
         calendar_view_month = calendar_view_month - 1
         if calendar_view_month < 1 then calendar_view_month = 12; calendar_view_year = calendar_view_year - 1 end
     end
-    imgui.SameLine()
-    imgui.Text(MONTH_NAMES[calendar_view_month] .. "  " .. calendar_view_year)
-    imgui.SameLine()
-    if imgui.Button(fa.ICON_ARROW_RIGHT .. "##cal_next", imgui.ImVec2(30, 26)) then
+    imgui.SameLine(0, 8)
+    if imgui.Button(fa.ICON_ARROW_RIGHT .. "##cal_next", imgui.ImVec2(32, 28)) then
         calendar_view_month = calendar_view_month + 1
         if calendar_view_month > 12 then calendar_view_month = 1; calendar_view_year = calendar_view_year + 1 end
+    end
+    imgui.PopStyleColor(2)
+
+    imgui.SameLine(0, 12)
+    imgui.AlignTextToFramePadding()
+    imgui.TextColored(t.accent, fa.ICON_CALENDAR .. "  " .. (MONTH_NAMES[calendar_view_month] or "") .. " " .. tostring(calendar_view_year))
+
+    if calendar_view_year ~= todayY or calendar_view_month ~= todayMo then
+        imgui.SameLine(0, 12)
+        if imgui.SmallButton(u8"Сегодня##cal_go_today") then
+            calendar_view_year = todayY
+            calendar_view_month = todayMo
+        end
+    end
+
+    -- Легенда + кнопка обновить справа
+    local rightStart = imgui.GetWindowWidth() - 410
+    if rightStart > 280 then
+        imgui.SameLine(rightStart)
+        imgui.AlignTextToFramePadding()
+        local lp = imgui.GetCursorScreenPos()
+        dl:AddCircleFilled(imgui.ImVec2(lp.x + 5, lp.y + 11), 5, imgui.ColorConvertFloat4ToU32(t.accent))
+        imgui.SetCursorScreenPos(imgui.ImVec2(lp.x + 14, lp.y))
+        imgui.TextColored(t.textDim, u8"Сегодня")
+        imgui.SameLine(0, 12)
+        lp = imgui.GetCursorScreenPos()
+        dl:AddCircleFilled(imgui.ImVec2(lp.x + 5, lp.y + 11), 5, imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.25, 0.85, 0.48, 1.0)))
+        imgui.SetCursorScreenPos(imgui.ImVec2(lp.x + 14, lp.y))
+        imgui.TextColored(t.textDim, u8"Ивент")
+        imgui.SameLine(0, 12)
+        lp = imgui.GetCursorScreenPos()
+        dl:AddCircleFilled(imgui.ImVec2(lp.x + 5, lp.y + 11), 5, imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.45, 0.46, 0.52, 1.0)))
+        imgui.SetCursorScreenPos(imgui.ImVec2(lp.x + 14, lp.y))
+        imgui.TextColored(t.textDim, u8"Прошёл")
+    end
+
+    imgui.SameLine(imgui.GetWindowWidth() - 125)
+    if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##cal_ref", imgui.ImVec2(105, 28)) then
+        fetchCalendarEvents()
+        showToast("Обновление календаря...")
     end
 
     imgui.Spacing()
@@ -3079,19 +4837,24 @@ local function drawHRCalendarTab(t)
 
     for col = 1, 7 do
         if col > 1 then imgui.SameLine(0, CAL_GAP) end
-        imgui.BeginChild("cal_wd_" .. col, imgui.ImVec2(cellW, 20), false)
-            local tw = imgui.CalcTextSize(WEEKDAY_NAMES[col]).x
-            imgui.SetCursorPosX(math.max(0, (cellW - tw) * 0.5))
-            imgui.TextColored(t.textDim, WEEKDAY_NAMES[col])
-        imgui.EndChild()
+        local isWeekend = (col >= 6)
+        local wp = imgui.GetCursorScreenPos()
+        dl:AddRectFilled(wp, imgui.ImVec2(wp.x + cellW, wp.y + 22),
+            imgui.ColorConvertFloat4ToU32(isWeekend and imgui.ImVec4(0.24, 0.14, 0.18, 0.55) or imgui.ImVec4(0.13, 0.17, 0.26, 0.65)), 5.0)
+        local tw = imgui.CalcTextSize(WEEKDAY_NAMES[col]).x
+        dl:AddText(imgui.ImVec2(wp.x + (cellW - tw) * 0.5, wp.y + 4),
+            imgui.ColorConvertFloat4ToU32(isWeekend and imgui.ImVec4(0.95, 0.55, 0.60, 0.95) or t.textDim),
+            WEEKDAY_NAMES[col])
+        imgui.Dummy(imgui.ImVec2(cellW, 22))
     end
 
     imgui.Spacing()
 
     local availH = imgui.GetContentRegionAvail().y
     local spacingY = imgui.GetStyle().ItemSpacing.y
-    local cellH = math.floor((availH - (totalRows - 1) * (spacingY * 2)) / math.max(1, totalRows))
-    if cellH < 44 then cellH = 44 elseif cellH > 82 then cellH = 82 end
+    local perRowExtra = spacingY * 2 + 2
+    local cellH = math.floor((availH - totalRows * perRowExtra) / math.max(1, totalRows))
+    if cellH < 46 then cellH = 46 elseif cellH > 82 then cellH = 82 end
 
     for row = 0, totalRows - 1 do
         for col = 0, 6 do
@@ -3108,32 +4871,95 @@ local function drawHRCalendarTab(t)
                 end
 
                 local hasEvents = #dayEvents > 0
-                local pushed = 0
-                if hasEvents then
-                    local mskToday = os.date("!*t", os.time() + SERVER_TZ_OFFSET_SEC)
-                    local todayY, todayMo, todayD = mskToday.year, mskToday.month, mskToday.day
-                    local isPast = (calendar_view_year < todayY)
-                        or (calendar_view_year == todayY and calendar_view_month < todayMo)
-                        or (calendar_view_year == todayY and calendar_view_month == todayMo and cellDay < todayD)
+                local isToday = (calendar_view_year == todayY and calendar_view_month == todayMo and cellDay == todayD)
+                local isPast = (calendar_view_year < todayY)
+                    or (calendar_view_year == todayY and calendar_view_month < todayMo)
+                    or (calendar_view_year == todayY and calendar_view_month == todayMo and cellDay < todayD)
+                local isWeekend = (col >= 5)
 
-                    if isPast then
-                        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.30, 0.30, 0.32, 1.0))
-                        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.36, 0.36, 0.38, 1.0))
+                local p = imgui.GetCursorScreenPos()
+                imgui.InvisibleButton("##cal_btn_" .. cellDay, imgui.ImVec2(cellW, cellH))
+                local isHov = imgui.IsItemHovered()
+
+                -- Палитра ячейки
+                local bgVec, borderVec, accentBarVec
+                if hasEvents and not isPast then
+                    bgVec = isHov and imgui.ImVec4(0.14, 0.42, 0.28, 0.95) or imgui.ImVec4(0.11, 0.34, 0.22, 0.88)
+                    borderVec = imgui.ImVec4(0.28, 0.85, 0.48, isHov and 0.95 or 0.65)
+                    accentBarVec = imgui.ImVec4(0.28, 0.90, 0.52, 1.0)
+                elseif hasEvents and isPast then
+                    bgVec = isHov and imgui.ImVec4(0.22, 0.24, 0.30, 0.90) or imgui.ImVec4(0.17, 0.19, 0.24, 0.85)
+                    borderVec = imgui.ImVec4(0.45, 0.48, 0.58, 0.50)
+                    accentBarVec = imgui.ImVec4(0.50, 0.54, 0.65, 0.85)
+                elseif isToday then
+                    bgVec = isHov and imgui.ImVec4(0.16, 0.28, 0.46, 0.92) or imgui.ImVec4(0.13, 0.22, 0.38, 0.85)
+                    borderVec = t.accent
+                    accentBarVec = t.accent
+                else
+                    if isWeekend then
+                        bgVec = isHov and imgui.ImVec4(0.18, 0.16, 0.24, 0.88) or imgui.ImVec4(0.13, 0.12, 0.19, 0.72)
                     else
-                        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.65, 0.35, 1.0))
-                        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.28, 0.75, 0.45, 1.0))
+                        bgVec = isHov and imgui.ImVec4(0.17, 0.22, 0.32, 0.88) or imgui.ImVec4(0.12, 0.16, 0.24, 0.72)
                     end
-                    pushed = 2
+                    borderVec = isHov and imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.55) or imgui.ImVec4(0.24, 0.30, 0.42, 0.35)
                 end
 
-                imgui.Button(tostring(cellDay), imgui.ImVec2(cellW, cellH))
+                dl:AddRectFilled(p, imgui.ImVec2(p.x + cellW, p.y + cellH), imgui.ColorConvertFloat4ToU32(bgVec), 8.0)
+                if accentBarVec then
+                    dl:AddRectFilled(p, imgui.ImVec2(p.x + cellW, p.y + 3), imgui.ColorConvertFloat4ToU32(accentBarVec), 2.0)
+                end
+                dl:AddRect(p, imgui.ImVec2(p.x + cellW, p.y + cellH), imgui.ColorConvertFloat4ToU32(borderVec), 8.0, 15, isToday and 2.0 or 1.0)
 
-                if pushed > 0 then imgui.PopStyleColor(pushed) end
+                -- Число дня
+                local dayCol = isToday and t.accent or (isPast and not hasEvents and t.textDim or imgui.ImVec4(0.95, 0.97, 1.0, 1.0))
+                dl:AddText(imgui.ImVec2(p.x + 8, p.y + 6), imgui.ColorConvertFloat4ToU32(dayCol), tostring(cellDay))
 
-                if hasEvents and imgui.IsItemHovered() then
+                if isToday then
+                    local badge = u8"СЕГОДНЯ"
+                    local bw = imgui.CalcTextSize(badge).x
+                    dl:AddText(imgui.ImVec2(p.x + cellW - bw - 7, p.y + 6), imgui.ColorConvertFloat4ToU32(t.accent), badge)
+                elseif hasEvents then
+                    local evBadge = string.format("%d", #dayEvents)
+                    local bw = imgui.CalcTextSize(evBadge).x
+                    dl:AddCircleFilled(imgui.ImVec2(p.x + cellW - 12, p.y + 12), 7,
+                        imgui.ColorConvertFloat4ToU32(isPast and imgui.ImVec4(0.42, 0.45, 0.52, 0.9) or imgui.ImVec4(0.20, 0.72, 0.38, 0.95)))
+                    dl:AddText(imgui.ImVec2(p.x + cellW - 12 - bw * 0.5, p.y + 5),
+                        imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1, 1, 1, 1)), evBadge)
+                end
+
+                -- Превью первого ивента прямо внутри карточки
+                if hasEvents and cellH >= 52 then
+                    local ev1 = dayEvents[1]
+                    local timePrefix = ev1.h and string.format("%02d:%02d ", ev1.h, ev1.mi) or ""
+                    local rawSum = tostring(ev1.summary or "")
+                    local preview = timePrefix .. rawSum
+                    local maxPreviewW = cellW - 14
+                    if imgui.CalcTextSize(preview).x > maxPreviewW then
+                        while #preview > 4 and imgui.CalcTextSize(preview .. "...").x > maxPreviewW do
+                            local b = preview:byte(#preview)
+                            while #preview > 1 and b and b >= 0x80 and b <= 0xBF do
+                                preview = preview:sub(1, -2)
+                                b = preview:byte(#preview)
+                            end
+                            preview = preview:sub(1, -2)
+                        end
+                        preview = preview .. "..."
+                    end
+                    dl:AddText(imgui.ImVec2(p.x + 7, p.y + 24),
+                        imgui.ColorConvertFloat4ToU32(isPast and imgui.ImVec4(0.75, 0.78, 0.85, 0.85) or imgui.ImVec4(0.92, 1.0, 0.95, 0.95)),
+                        preview)
+
+                    if #dayEvents > 1 and cellH >= 64 then
+                        dl:AddText(imgui.ImVec2(p.x + 7, p.y + 40),
+                            imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.70, 0.90, 0.78, 0.85)),
+                            string.format(u8"+ ещё %d", #dayEvents - 1))
+                    end
+                end
+
+                if hasEvents and isHov then
                     local white = imgui.ImVec4(1, 1, 1, 1)
                     imgui.BeginTooltip()
-                    imgui.PushTextWrapPos(350)
+                    imgui.PushTextWrapPos(360)
 
                     for idx, ev in ipairs(dayEvents) do
                         if idx > 1 then imgui.Separator() end
@@ -3153,7 +4979,7 @@ local function drawHRCalendarTab(t)
 
                         imgui.TextColored(t.accent, u8"Время:")
                         imgui.SameLine()
-                        imgui.TextColored(white, ev.h and string.format("%02d:%02d", ev.h, ev.mi) or u8"Весь день")
+                        imgui.TextColored(white, ev.h and (string.format("%02d:%02d", ev.h, ev.mi) .. u8" МСК") or u8"Весь день")
                     end
 
                     imgui.PopTextWrapPos()
@@ -3168,7 +4994,6 @@ local function drawHRCalendarTab(t)
         imgui.Spacing()
     end
 end
-
 local function getAdsStatsSummary()
     local totalSent = 0
     local topAd, topCount = nil, 0
@@ -3611,45 +5436,55 @@ local function drawHRTab(t)
 
     imgui.Spacing()
 
-    local pushed = 0
-    if hr_subtab == "ads" then
-        imgui.PushStyleColor(imgui.Col.Button, t.accent)
-        imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
-        pushed = 2
-    else
-        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.18, 0.26, 0.85))
-        pushed = 1
+    local function drawSubBtn(key, label, width)
+        local active = (hr_subtab == key)
+        if active then
+            imgui.PushStyleColor(imgui.Col.Button, t.accent)
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+        else
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.90))
+        end
+        if imgui.Button(label, imgui.ImVec2(width or 130, 30)) then
+            hr_subtab = key
+            if key == "control" and ad_control_last_fetch == 0 then
+                fetchAdControlSummary()
+            end
+        end
+        imgui.PopStyleColor(active and 2 or 1)
     end
-    if imgui.Button(fa.ICON_BULLHORN .. u8" Реклама##hr_sub_ads", imgui.ImVec2(140, 30)) then
-        hr_subtab = "ads"
-    end
-    if pushed > 0 then imgui.PopStyleColor(pushed) end
 
+    drawSubBtn("tasks", fa.ICON_TASKS .. u8" Задачи##hr_sub_tasks", 125)
     imgui.SameLine()
-
-    pushed = 0
-    if hr_subtab == "analytics" then
-        imgui.PushStyleColor(imgui.Col.Button, t.accent)
-        imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
-        pushed = 2
-    else
-        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.18, 0.26, 0.85))
-        pushed = 1
+    drawSubBtn("ads", fa.ICON_BULLHORN .. u8" Реклама##hr_sub_ads", 125)
+    imgui.SameLine()
+    drawSubBtn("analytics", fa.ICON_PIE_CHART .. u8" Аналитика##hr_sub_analytics", 130)
+    if isAdManager() or hasGithubToken() then
+        imgui.SameLine()
+        drawSubBtn("control", fa.ICON_EYE .. u8" Контроль##hr_sub_control", 125)
     end
-    if imgui.Button(fa.ICON_PIE_CHART .. u8" Аналитика##hr_sub_analytics", imgui.ImVec2(140, 30)) then
-        hr_subtab = "analytics"
+    if hasGithubToken() then
+        imgui.SameLine()
+        drawSubBtn("access", fa.ICON_KEY .. u8" Доступы##hr_sub_access", 125)
     end
-    if pushed > 0 then imgui.PopStyleColor(pushed) end
 
     imgui.Spacing(); imgui.Separator(); imgui.Spacing()
 
-    if hr_subtab == "ads" then
+    if hr_subtab == "tasks" then
+        drawHRTasksTab(t)
+    elseif hr_subtab == "ads" then
         drawHRAdsTab(t)
+    elseif hr_subtab == "control" and (isAdManager() or hasGithubToken()) then
+        drawHRControlTab(t)
+    elseif hr_subtab == "access" and hasGithubToken() then
+        drawHRAccessTab(t)
     elseif hr_subtab == "messages" then
         drawHRMessagesTab(t)
     else
         drawHRAnalyticsTab(t)
     end
+
+    drawAdTaskModal(t)
+    drawAdManagersModal(t)
 end
 
 -- ============================================================
@@ -3667,7 +5502,7 @@ home_tiles_def = {
     },
     {
         id = "home_photo",
-        icon = fa.ICON_DESKTOP,
+        icon = fa.ICON_CAMERA,
         title = u8"Фотограф",
         tab = "photographer",
         tabTitle = u8"Фотограф",
@@ -3763,8 +5598,15 @@ local function drawHomeTab(t)
         local isHovered = imgui.IsItemHovered()
         local isActive  = imgui.IsItemActive()
 
+        if tile.disabled and isHovered then
+            imgui.SetTooltip(u8"Раздел временно недоступен (в разработке)")
+        end
         if imgui.IsItemClicked(0) then
-            openTab(tile.tab, tile.tabTitle)
+            if tile.disabled then
+                showToast("Раздел «Фотограф» временно недоступен")
+            else
+                openTab(tile.tab, tile.tabTitle)
+            end
         end
 
         -- Плавная LERP-анимация (0.0 -> 1.0)
@@ -4221,7 +6063,7 @@ end
 -- ============================================================
 --  Шаблоны ролей (подгружаются с GitHub)
 -- ============================================================
-local ROLES_GITHUB_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/actor-roles.json"
+ROLES_GITHUB_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/actor-roles.json"
 
 builtinRoleTemplates = {}
 builtin_roles_loading = false
@@ -4512,7 +6354,622 @@ local function drawAddRolePopup(t)
     end
     imgui.PopStyleColor()
 end
+-- ============================================================
+--  МОДУЛЬ АКТЁРОВ: Быстрые анимации и Назначения от куратора
+-- ============================================================
+ACTOR_ASSIGNMENTS_RAW_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/actor_assignments.json"
+ACTOR_ASSIGNMENTS_API_URL = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/actor_assignments.json"
+
+actor_mod = {
+    subtab = "roles", -- "roles" | "assignments" | "anims"
+
+    -- Анимации
+    anim_cat_idx   = 1,
+    anim_search    = imgui.ImBuffer("", 48),
+    anim_vars      = {}, -- [cmd] = selected variant int
+    anim_favs      = {}, -- [cmd] = true
+    anim_fav_path  = "moonloader\\config\\TRPcomm Manager Config\\actor-fav-anims.ini",
+
+    -- Назначения от куратора
+    assignments    = {}, -- { { id, event, nick, role, skin, weapon, armor, time_msk, comment, created_by }, ... }
+    assign_loading = false,
+    assign_updating = false,
+    assign_last_fetch = 0,
+    assign_modal_open = false,
+    assign_event_buf   = imgui.ImBuffer("", 64),
+    assign_nick_buf    = imgui.ImBuffer("", 32),
+    assign_role_buf    = imgui.ImBuffer("", 48),
+    assign_skin_int    = imgui.ImInt(0),
+    assign_weapon_int  = imgui.ImInt(0),
+    assign_armor_bool  = imgui.ImBool(false),
+    assign_time_buf    = imgui.ImBuffer("20:00", 16),
+    assign_comment_buf = imgui.ImBuffer("", 100),
+}
+
+ACTOR_ANIM_CATEGORIES = {
+    { key = "all",    label = u8"Все" },
+    { key = "fav",    label = u8"Избранное" },
+    { key = "stand",  label = u8"Стоя" },
+    { key = "sit",    label = u8"Сидя" },
+    { key = "lie",    label = u8"Лёжа/Ранен" },
+    { key = "gest",   label = u8"Жесты" },
+    { key = "world",  label = u8"Действия" },
+    { key = "fight",  label = u8"Оружие/Бой" },
+    { key = "work",   label = u8"Персонал" },
+    { key = "veh",    label = u8"Транспорт" },
+}
+
+ACTOR_ANIM_LIST = {
+    -- Стоя
+    { cat = "stand", cmd = "/stand",    name = u8"Стойка",                  vars = 23 },
+    { cat = "stand", cmd = "/watch",    name = u8"Смотреть по сторонам",    vars = 7 },
+    { cat = "stand", cmd = "/idle",     name = u8"Ожидание",                vars = 5 },
+    { cat = "stand", cmd = "/lean",     name = u8"Облокотиться спиной",     vars = 1 },
+    { cat = "stand", cmd = "/side",     name = u8"Облокотиться на бок",     vars = 1 },
+    { cat = "stand", cmd = "/dealer",   name = u8"Дилер",                   vars = 5 },
+    { cat = "stand", cmd = "/rail",     name = u8"Высунуться в окно",       vars = 5 },
+    { cat = "stand", cmd = "/pose",     name = u8"Позировать",              vars = 7 },
+    { cat = "stand", cmd = "/lookup",   name = u8"Смотреть вверх",          vars = 2 },
+    -- Сидя
+    { cat = "sit",   cmd = "/gro",      name = u8"Сидеть на земле",         vars = 4 },
+    { cat = "sit",   cmd = "/chill",    name = u8"Сидеть на боку",          vars = 4 },
+    { cat = "sit",   cmd = "/sit",      name = u8"Сидеть на стуле",         vars = 4 },
+    { cat = "sit",   cmd = "/camp",     name = u8"Сидеть оперевшись",       vars = 1 },
+    { cat = "sit",   cmd = "/bench",    name = u8"Сидеть на скамейке",      vars = 1 },
+    { cat = "sit",   cmd = "/table",    name = u8"Сидеть за столом",        vars = 7 },
+    { cat = "sit",   cmd = "/game",     name = u8"Сидеть и играть",         vars = 3 },
+    -- Лёжа / ранение
+    { cat = "lie",   cmd = "/nap",      name = u8"Лежать на боку",          vars = 2 },
+    { cat = "lie",   cmd = "/lay",      name = u8"Лежать на спине",         vars = 1 },
+    { cat = "lie",   cmd = "/rest",     name = u8"Лежать расслабленно",     vars = 1 },
+    { cat = "lie",   cmd = "/prone",    name = u8"Лежать и смотреть вверх", vars = 1 },
+    { cat = "lie",   cmd = "/tant",     name = u8"Загар",                   vars = 1 },
+    { cat = "lie",   cmd = "/fall",     name = u8"Падение",                 vars = 22 },
+    { cat = "lie",   cmd = "/crack",    name = u8"Ранение",                 vars = 10 },
+    { cat = "lie",   cmd = "/knee",     name = u8"Встать на колено",        vars = 3 },
+    -- Жесты и реакции
+    { cat = "gest",  cmd = "/gest",     name = u8"Жест",                    vars = 15 },
+    { cat = "gest",  cmd = "/react",    name = u8"Реакция",                 vars = 20 },
+    { cat = "gest",  cmd = "/lead",     name = u8"Указать / Позвать",       vars = 8 },
+    { cat = "gest",  cmd = "/wave",     name = u8"Махать рукой",            vars = 1 },
+    { cat = "gest",  cmd = "/handsup",  name = u8"Руки вверх",              vars = 1 },
+    { cat = "gest",  cmd = "/gsign",    name = u8"Распальцовка",            vars = 10 },
+    { cat = "gest",  cmd = "/robbery",  name = u8"Ограбление",              vars = 2 },
+    { cat = "gest",  cmd = "/raise",    name = u8"Поднять руку",            vars = 3 },
+    { cat = "gest",  cmd = "/signup",   name = u8"Роспись",                 vars = 3 },
+    { cat = "gest",  cmd = "/crossarms",name = u8"Сложить руки",            vars = 5 },
+    { cat = "gest",  cmd = "/panic",    name = u8"Паника",                  vars = 5 },
+    { cat = "gest",  cmd = "/point",    name = u8"Указывать вперёд",        vars = 1 },
+    { cat = "gest",  cmd = "/pointup",  name = u8"Указывать вверх",         vars = 2 },
+    { cat = "gest",  cmd = "/yell",     name = u8"Кричать",                 vars = 3 },
+    { cat = "gest",  cmd = "/cigar",    name = u8"Курение",                 vars = 3 },
+    { cat = "gest",  cmd = "/wearmask", name = u8"Надеть маску",            vars = 1 },
+    -- Взаимодействие с игроками и миром
+    { cat = "world", cmd = "/cash",     name = u8"Операции с деньгами",     vars = 2 },
+    { cat = "world", cmd = "/item",     name = u8"Передача предметов",      vars = 5 },
+    { cat = "world", cmd = "/hello",    name = u8"Приветствие",             vars = 10 },
+    { cat = "world", cmd = "/chat",     name = u8"Разговор",                vars = 9 },
+    { cat = "world", cmd = "/givekiss", name = u8"Поцелуй",                 vars = 6 },
+    { cat = "world", cmd = "/gift",     name = u8"Подарок",                 vars = 2 },
+    { cat = "world", cmd = "/winchat",  name = u8"Разговор с водителем",    vars = 1 },
+    { cat = "world", cmd = "/interact", name = u8"Нажатия и взаимодействия",vars = 9 },
+    { cat = "world", cmd = "/bomb",     name = u8"Копаться в земле",        vars = 1 },
+    { cat = "world", cmd = "/open",     name = u8"Открыть что-то",          vars = 5 },
+    { cat = "world", cmd = "/lug",      name = u8"Тащить",                  vars = 4 },
+    { cat = "world", cmd = "/crate",    name = u8"Ящик",                    vars = 1 },
+    { cat = "world", cmd = "/soil",     name = u8"Потрогать землю",         vars = 1 },
+    { cat = "world", cmd = "/indark",   name = u8"Ощупывать в темноте",     vars = 1 },
+    { cat = "world", cmd = "/flash",    name = u8"Осмотр с фонариком",      vars = 1 },
+    { cat = "world", cmd = "/clue",     name = u8"Улика",                   vars = 1 },
+    -- Оружие и ближний бой
+    { cat = "fight", cmd = "/gun",      name = u8"Оружие",                  vars = 33 },
+    { cat = "fight", cmd = "/swing",    name = u8"Взмах оружием",           vars = 20 },
+    { cat = "fight", cmd = "/silencer", name = u8"Глушитель",               vars = 1 },
+    { cat = "fight", cmd = "/bat",      name = u8"Бейсбольная бита",        vars = 2 },
+    { cat = "fight", cmd = "/katana",   name = u8"Катана",                  vars = 2 },
+    { cat = "fight", cmd = "/stance",   name = u8"Боевая стойка",           vars = 8 },
+    { cat = "fight", cmd = "/box",      name = u8"Бокс",                    vars = 1 },
+    { cat = "fight", cmd = "/punch",    name = u8"Удар",                    vars = 15 },
+    { cat = "fight", cmd = "/strike",   name = u8"Удар ногой",              vars = 4 },
+    { cat = "fight", cmd = "/hit",      name = u8"Получить удар",           vars = 22 },
+    { cat = "fight", cmd = "/shot",     name = u8"Получить пулю",           vars = 16 },
+    -- Рабочий персонал и игровые
+    { cat = "work",  cmd = "/dj",       name = u8"DJ",                      vars = 10 },
+    { cat = "work",  cmd = "/bar",      name = u8"Бармен",                  vars = 8 },
+    { cat = "work",  cmd = "/cam",      name = u8"Оператор",                vars = 2 },
+    { cat = "work",  cmd = "/ammo",     name = u8"Магазин оружия",          vars = 7 },
+    { cat = "work",  cmd = "/tatink",   name = u8"Мастер тату салона",      vars = 9 },
+    { cat = "work",  cmd = "/tatsit",   name = u8"Клиент тату салона",      vars = 10 },
+    { cat = "work",  cmd = "/diner",    name = u8"Сотрудник закусочной",    vars = 5 },
+    { cat = "work",  cmd = "/shop",     name = u8"Магазин",                 vars = 3 },
+    { cat = "work",  cmd = "/sale",     name = u8"Кассир",                  vars = 4 },
+    { cat = "work",  cmd = "/pool",     name = u8"Бильярд",                 vars = 11 },
+    { cat = "work",  cmd = "/ball",     name = u8"Баскетбол",               vars = 9 },
+    { cat = "work",  cmd = "/cards",    name = u8"Карты",                   vars = 7 },
+    { cat = "work",  cmd = "/casino",   name = u8"Казино",                  vars = 6 },
+    -- Транспорт
+    { cat = "veh",   cmd = "/incar",    name = u8"Водитель авто",           vars = 10 },
+    { cat = "veh",   cmd = "/incarp",   name = u8"Пассажир авто",           vars = 9 },
+    { cat = "veh",   cmd = "/incarlow", name = u8"Пассажир лоурайдера",     vars = 13 },
+    { cat = "veh",   cmd = "/incarchat",name = u8"Чат в авто",              vars = 28 },
+    { cat = "veh",   cmd = "/onbike",   name = u8"За рулём мото/вело",      vars = 3 },
+    { cat = "veh",   cmd = "/onbikep",  name = u8"Пассажир мотоцикла",      vars = 2 },
+    -- Доп. анимации (#94 - #116)
+    { cat = "gest",  cmd = "/dance",       name = u8"Танец",                   vars = 31 },
+    { cat = "gest",  cmd = "/rap",         name = u8"Рэп",                     vars = 6 },
+    { cat = "world", cmd = "/wash",        name = u8"Мыть руки",               vars = 1 },
+    { cat = "stand", cmd = "/getarrested", name = u8"Руки на капот",           vars = 1 },
+    { cat = "stand", cmd = "/start",       name = u8"Старт гонки",             vars = 1 },
+    { cat = "world", cmd = "/undercar",    name = u8"Ремонтировать транспорт", vars = 1 },
+    { cat = "world", cmd = "/climb",       name = u8"Турник",                  vars = 1 },
+    { cat = "world", cmd = "/eat",         name = u8"Еда",                     vars = 6 },
+    { cat = "world", cmd = "/drink",       name = u8"Напиток",                 vars = 4 },
+    { cat = "work",  cmd = "/medic",       name = u8"Медик",                   vars = 1 },
+    { cat = "lie",   cmd = "/vomit",       name = u8"Рвота",                   vars = 1 },
+    { cat = "world", cmd = "/spray",       name = u8"Граффити",                vars = 2 },
+    { cat = "fight", cmd = "/taichi",      name = u8"Таичи",                   vars = 1 },
+    { cat = "fight", cmd = "/cover",       name = u8"Спрятаться",              vars = 1 },
+    { cat = "world", cmd = "/hang",        name = u8"Повиснуть",               vars = 1 },
+    { cat = "fight", cmd = "/swat",        name = u8"SWAT",                    vars = 12 },
+    { cat = "world", cmd = "/ladder",      name = u8"Лестница",                vars = 3 },
+    { cat = "fight", cmd = "/shove",       name = u8"Толчок плечом",           vars = 1 },
+    { cat = "stand", cmd = "/jump",        name = u8"Прыжок",                  vars = 5 },
+    { cat = "lie",   cmd = "/crawl",       name = u8"Ползти",                  vars = 1 },
+    { cat = "stand", cmd = "/turnover",    name = u8"Разворот",                vars = 1 },
+    { cat = "gest",  cmd = "/gog",         name = u8"Очки",                    vars = 1 },
+    { cat = "world", cmd = "/chuk",        name = u8"Бросок",                  vars = 2 },
+}
+
+function actor_mod.loadFavAnims()
+    local f = io.open(actor_mod.anim_fav_path, "r")
+    if not f then return end
+    f:close()
+    local ini = inicfg.load({ favs = { list = "" } }, actor_mod.anim_fav_path)
+    if ini and ini.favs and ini.favs.list then
+        for cmd in ini.favs.list:gmatch("[^,]+") do
+            actor_mod.anim_favs[cmd] = true
+        end
+    end
+end
+
+function actor_mod.saveFavAnims()
+    local arr = {}
+    for cmd, v in pairs(actor_mod.anim_favs) do
+        if v then arr[#arr + 1] = cmd end
+    end
+    inicfg.save({ favs = { list = table.concat(arr, ",") } }, actor_mod.anim_fav_path)
+end
+
+actor_mod.loadFavAnims()
+
+function actor_mod.isActorManager()
+    local low = clientName and clientName:lower() or ""
+    if low == "winfered_brown" or low == "marquis_inferno" or low == "hajimurad_ghaziyev" or low == "brooks_wade" or low == "sean_verstein" then
+        return true
+    end
+    return false
+end
+
+function actor_mod.fetchAssignments(force)
+    if actor_mod.assign_loading then return end
+    local now = os.time()
+    if not force and (now - actor_mod.assign_last_fetch < 60) then return end
+    actor_mod.assign_loading = true
+    actor_mod.assign_last_fetch = now
+    performHttpGet(ACTOR_ASSIGNMENTS_RAW_URL .. "?cb=" .. os.time(), { timeout = 12 }, function(resp)
+        actor_mod.assign_loading = false
+        actor_mod.assign_last_fetch = os.time()
+        if resp and resp.status_code == 200 then
+            local ok_j, data = pcall(cjson.decode, resp.text or "")
+            if ok_j and type(data) == "table" and type(data.assignments) == "table" then
+                actor_mod.assignments = data.assignments
+            end
+        end
+    end, function()
+        actor_mod.assign_loading = false
+        actor_mod.assign_last_fetch = os.time()
+    end)
+end
+
+function actor_mod.pushAssignments(onMsg)
+    if actor_mod.assign_updating then return end
+    local token = getEffectiveGithubToken and getEffectiveGithubToken() or ""
+    if token == "" then
+        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Нет GitHub токена для сохранения назначений на GitHub.', -1)
+        return
+    end
+    actor_mod.assign_updating = true
+    showToast("Сохранение назначений на GitHub...")
+
+    lua_thread.create(function()
+        local ok_get, get_resp = pcall(requests.get, ACTOR_ASSIGNMENTS_API_URL, {
+            headers = {
+                ["Authorization"] = "Bearer " .. token,
+                ["User-Agent"]    = "TRPcomm-Manager",
+                ["Accept"]        = "application/vnd.github.v3+json",
+            },
+            timeout = 10
+        })
+        local sha = nil
+        if ok_get and get_resp then
+            if get_resp.status_code == 200 then
+                local ok_j, info = pcall(cjson.decode, get_resp.text or "")
+                if ok_j and info and info.sha then sha = info.sha end
+            elseif get_resp.status_code ~= 404 then
+                actor_mod.assign_updating = false
+                sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка GitHub (' .. tostring(get_resp.status_code) .. ').', -1)
+                return
+            end
+        else
+            actor_mod.assign_updating = false
+            return
+        end
+
+        local b64_mod = require 'base64'
+        local jsonStr = cjson.encode({
+            assignments = actor_mod.assignments or {},
+            updated_by  = safeU8(clientName or "Curator"),
+            updated_at  = os.time(),
+        })
+        local putBody = {
+            message = "Update actor assignments via TRPcomm",
+            content = b64_mod.encode(jsonStr),
+            branch  = "main",
+        }
+        if sha then putBody.sha = sha end
+
+        local ok_put, put_resp = pcall(requests.put, ACTOR_ASSIGNMENTS_API_URL, {
+            headers = {
+                ["Authorization"] = "Bearer " .. token,
+                ["User-Agent"]    = "TRPcomm-Manager",
+                ["Content-Type"]  = "application/json",
+                ["Accept"]        = "application/vnd.github.v3+json",
+            },
+            data = cjson.encode(putBody),
+            timeout = 15,
+        })
+        actor_mod.assign_updating = false
+        if ok_put and put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
+            local msg = onMsg or "Назначения сохранены на GitHub!"
+            showToast(msg)
+            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. msg, -1)
+        else
+            local code = ok_put and put_resp and tostring(put_resp.status_code) or "сеть"
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения назначений (' .. code .. ').', -1)
+        end
+    end)
+end
+
+function actor_mod.drawAnimationsTab(t)
+    local dl = imgui.GetWindowDrawList()
+    local mp = imgui.GetMousePos()
+
+    -- Поиск + Стоп анимация
+    imgui.PushItemWidth(220)
+    imgui.InputText(fa.ICON_SEARCH .. u8" Поиск##act_anim_search", actor_mod.anim_search)
+    imgui.PopItemWidth()
+
+    imgui.SameLine(imgui.GetWindowWidth() - 190)
+    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.68, 0.20, 0.22, 0.90))
+    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.85, 0.26, 0.28, 1.0))
+    if imgui.Button(fa.ICON_STOP .. u8" Сбросить анимацию##act_stop_anim", imgui.ImVec2(170, 26)) then
+        main_window_state.v = false
+        lua_thread.create(function()
+            wait(50)
+            setVirtualKeyDown(0x20, true) -- VK_SPACE
+            wait(60)
+            setVirtualKeyDown(0x20, false)
+        end)
+    end
+    imgui.PopStyleColor(2)
+    imgui.Spacing()
+
+    -- Категории
+    for i, cat in ipairs(ACTOR_ANIM_CATEGORIES) do
+        local isSel = (actor_mod.anim_cat_idx == i)
+        if isSel then
+            imgui.PushStyleColor(imgui.Col.Button, t.accent)
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+        else
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.90))
+        end
+        if imgui.Button(cat.label .. "##act_cat_" .. i, imgui.ImVec2(0, 24)) then
+            actor_mod.anim_cat_idx = i
+        end
+        imgui.PopStyleColor(isSel and 2 or 1)
+        if i < #ACTOR_ANIM_CATEGORIES then
+            if i == 5 then imgui.Spacing() else imgui.SameLine(0, 6) end
+        end
+    end
+
+    imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+
+    local curCatKey = ACTOR_ANIM_CATEGORIES[actor_mod.anim_cat_idx].key
+    local q = actor_mod.anim_search.v:lower():gsub("%s+", "")
+
+    -- Сначала избранные, потом остальные
+    local items = {}
+    for _, a in ipairs(ACTOR_ANIM_LIST) do
+        local isFav = actor_mod.anim_favs[a.cmd] == true
+        local matchCat = (curCatKey == "all") or (curCatKey == "fav" and isFav) or (a.cat == curCatKey)
+        local matchQ = (q == "") or a.name:lower():find(q, 1, true) or a.cmd:lower():find(q, 1, true)
+        if matchCat and matchQ then
+            items[#items + 1] = a
+        end
+    end
+    table.sort(items, function(a, b)
+        local fa1 = actor_mod.anim_favs[a.cmd] == true
+        local fb1 = actor_mod.anim_favs[b.cmd] == true
+        if fa1 ~= fb1 then return fa1 end
+        return false
+    end)
+
+    local listH = math.max(180, imgui.GetContentRegionAvail().y)
+    imgui.BeginChild("ActorAnimsScroll", imgui.ImVec2(-1, listH), true)
+    local cdl = imgui.GetWindowDrawList()
+    local rowW = imgui.GetWindowWidth() - 26
+
+    if #items == 0 then
+        imgui.TextColored(t.textDim, u8"Ничего не найдено.")
+    else
+        for idx, a in ipairs(items) do
+            imgui.PushID("anim_r_" .. idx)
+            local p = imgui.GetCursorScreenPos()
+            local rowH = 28
+            local isFav = actor_mod.anim_favs[a.cmd] == true
+            local isHov = (mp.x >= p.x and mp.x <= p.x + rowW and mp.y >= p.y and mp.y <= p.y + rowH)
+            local bg = isHov and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.22))
+                or ((idx % 2 == 0) and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1, 1, 1, 0.03))
+                or imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0, 0, 0, 0.14)))
+            cdl:AddRectFilled(p, imgui.ImVec2(p.x + rowW, p.y + rowH), bg, 4.0)
+
+            -- Звезда избранного
+            imgui.SetCursorScreenPos(imgui.ImVec2(p.x + 6, p.y + 3))
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.Text, isFav and imgui.ImVec4(0.98, 0.80, 0.25, 1.0) or t.textDim)
+            if imgui.Button((isFav and fa.ICON_STAR or fa.ICON_STAR_O) .. "##fav", imgui.ImVec2(22, 22)) then
+                actor_mod.anim_favs[a.cmd] = not isFav
+                actor_mod.saveFavAnims()
+            end
+            imgui.PopStyleColor(2)
+
+            -- Название и команда
+            imgui.SetCursorScreenPos(imgui.ImVec2(p.x + 34, p.y + 6))
+            imgui.TextColored(t.text, a.name)
+            imgui.SetCursorScreenPos(imgui.ImVec2(p.x + 250, p.y + 6))
+            imgui.TextColored(t.accent, a.cmd)
+
+            -- Выбор варианта (если > 1)
+            local curVar = actor_mod.anim_vars[a.cmd] or 1
+            if a.vars > 1 then
+                imgui.SetCursorScreenPos(imgui.ImVec2(p.x + rowW - 210, p.y + 3))
+                if imgui.SmallButton("-##v_m") then
+                    curVar = (curVar <= 1) and a.vars or (curVar - 1)
+                    actor_mod.anim_vars[a.cmd] = curVar
+                end
+                imgui.SameLine(0, 6)
+                imgui.Text(string.format("%d/%d", curVar, a.vars))
+                imgui.SameLine(0, 6)
+                if imgui.SmallButton("+##v_p") then
+                    curVar = (curVar >= a.vars) and 1 or (curVar + 1)
+                    actor_mod.anim_vars[a.cmd] = curVar
+                end
+            end
+
+            -- Кнопка запуска
+            imgui.SetCursorScreenPos(imgui.ImVec2(p.x + rowW - 96, p.y + 3))
+            imgui.PushStyleColor(imgui.Col.Button, t.button)
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, t.buttonHov)
+            if imgui.Button(fa.ICON_PLAY .. u8" Запуск", imgui.ImVec2(88, 22)) then
+                if a.vars > 1 then
+                    sampSendChat(a.cmd .. " " .. tostring(curVar))
+                else
+                    sampSendChat(a.cmd)
+                end
+                main_window_state.v = false
+            end
+            imgui.PopStyleColor(2)
+
+            imgui.SetCursorScreenPos(imgui.ImVec2(p.x, p.y + rowH + 2))
+            imgui.PopID()
+        end
+    end
+    imgui.EndChild()
+end
+
+function actor_mod.drawAssignmentsTab(t)
+    local isMgr = actor_mod.isActorManager()
+    local canSaveGh = (getEffectiveGithubToken and getEffectiveGithubToken() ~= "")
+    local myLow = clientName and clientName:lower() or ""
+
+    imgui.TextColored(t.accent, fa.ICON_CALENDAR .. u8" НАЗНАЧЕНИЯ РОЛЕЙ НА ИВЕНТЫ")
+    imgui.SameLine(imgui.GetWindowWidth() - ((isMgr and canSaveGh) and 295 or 140))
+    if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##act_asg_ref", imgui.ImVec2(115, 26)) then
+        actor_mod.fetchAssignments(true)
+        showToast("Назначения обновляются...")
+    end
+    if isMgr and canSaveGh then
+        imgui.SameLine()
+        if imgui.Button(fa.ICON_PLUS .. u8" Назначить роль##act_asg_add", imgui.ImVec2(155, 26)) then
+            actor_mod.assign_event_buf.v = ""
+            actor_mod.assign_nick_buf.v = ""
+            actor_mod.assign_role_buf.v = ""
+            actor_mod.assign_skin_int.v = 0
+            actor_mod.assign_weapon_int.v = 0
+            actor_mod.assign_armor_bool.v = false
+            actor_mod.assign_time_buf.v = "20:00"
+            actor_mod.assign_comment_buf.v = ""
+            actor_mod.assign_modal_open = true
+        end
+    end
+    imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+
+    local listH = math.max(180, imgui.GetContentRegionAvail().y)
+    imgui.BeginChild("ActorAssignmentsBox", imgui.ImVec2(-1, listH), true)
+    if #actor_mod.assignments == 0 then
+        imgui.TextColored(t.textDim, u8"Назначений от куратора пока нет.")
+    else
+        local delIdx = nil
+        for i, asg in ipairs(actor_mod.assignments) do
+            local isMine = (myLow ~= "" and tostring(asg.nick or ""):lower() == myLow)
+            imgui.PushID("asg_card_" .. i)
+            imgui.PushStyleColor(imgui.Col.ChildWindowBg, isMine and imgui.ImVec4(t.button.x, t.button.y, t.button.z, 0.32) or imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.65))
+            imgui.BeginChild("AsgCard_" .. i, imgui.ImVec2(-1, (asg.comment and asg.comment ~= "") and 88 or 68), true)
+                local badge = isMine and u8"[ВАША РОЛЬ] " or ""
+                if isMine then
+                    imgui.TextColored(imgui.ImVec4(0.35, 0.92, 0.55, 1.0), badge)
+                    imgui.SameLine(0, 4)
+                end
+                imgui.TextColored(t.accent, tostring(asg.event or u8"Ивент"))
+                imgui.SameLine()
+                imgui.TextColored(t.text, "  |  " .. tostring(asg.nick or "?") .. "  ->  " .. tostring(asg.role or ""))
+
+                local rightX = imgui.GetWindowWidth() - ((isMgr and canSaveGh) and 195 or 155)
+                imgui.SameLine(rightX)
+                imgui.PushStyleColor(imgui.Col.Button, t.button)
+                imgui.PushStyleColor(imgui.Col.ButtonHovered, t.buttonHov)
+                if imgui.Button(fa.ICON_BULLHORN .. u8" Запросить роль##req_" .. i, imgui.ImVec2(140, 22)) then
+                    sendRoleTemplate({
+                        name   = tostring(asg.role or "Роль"),
+                        skin   = tonumber(asg.skin) or 0,
+                        weapon = (tonumber(asg.weapon) and tonumber(asg.weapon) > 0) and ("ID " .. tostring(asg.weapon)) or u8"Нет",
+                        weaponId = tonumber(asg.weapon) or 0,
+                        colorId  = 0,
+                        armor    = (asg.armor == true),
+                    })
+                end
+                imgui.PopStyleColor(2)
+
+                if isMgr and canSaveGh then
+                    imgui.SameLine()
+                    if imgui.Button(fa.ICON_TRASH .. "##del_asg_" .. i, imgui.ImVec2(28, 22)) then
+                        delIdx = i
+                    end
+                end
+
+                imgui.TextColored(t.textDim, string.format(
+                    u8"Сбор: %s МСК   |   Скин: %d   |   Оружие ID: %d   |   Броня: %s",
+                    tostring(asg.time_msk or "—"),
+                    tonumber(asg.skin) or 0,
+                    tonumber(asg.weapon) or 0,
+                    (asg.armor == true) and u8"Да" or u8"Нет"
+                ))
+                if asg.comment and asg.comment ~= "" then
+                    imgui.TextColored(imgui.ImVec4(0.95, 0.80, 0.35, 1.0), u8"Комментарий: " .. tostring(asg.comment))
+                end
+            imgui.EndChild()
+            imgui.PopStyleColor()
+            imgui.PopID()
+            imgui.Spacing()
+        end
+        if delIdx then
+            table.remove(actor_mod.assignments, delIdx)
+            actor_mod.pushAssignments("Назначение удалено!")
+        end
+    end
+    imgui.EndChild()
+
+    -- Модалка создания назначения
+    if actor_mod.assign_modal_open then
+        imgui.OpenPopup(u8"##act_asg_modal")
+        imgui.SetNextWindowSize(imgui.ImVec2(460, 360), imgui.Cond.Always)
+        if imgui.BeginPopupModal(u8"##act_asg_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
+            imgui.TextColored(t.accent, fa.ICON_PLUS .. u8" Назначить роль актёру")
+            imgui.SameLine(imgui.GetWindowWidth() - 34)
+            if imgui.Button(fa.ICON_TIMES .. "##cls_asg", imgui.ImVec2(22, 22)) then
+                actor_mod.assign_modal_open = false
+                imgui.CloseCurrentPopup()
+            end
+            imgui.Separator(); imgui.Spacing()
+
+            imgui.PushItemWidth(-1)
+            imgui.Text(u8"Ивент:"); imgui.InputText("##asg_ev", actor_mod.assign_event_buf)
+            imgui.Text(u8"Ник актёра:"); imgui.InputText("##asg_nk", actor_mod.assign_nick_buf)
+            imgui.Text(u8"Роль:"); imgui.InputText("##asg_rl", actor_mod.assign_role_buf)
+            imgui.PopItemWidth()
+            imgui.Spacing()
+
+            imgui.PushItemWidth(90)
+            imgui.InputInt(u8"Скин ID##asg_sk", actor_mod.assign_skin_int, 1, 10)
+            imgui.SameLine(0, 14)
+            imgui.InputInt(u8"Оружие ID##asg_wp", actor_mod.assign_weapon_int, 1, 5)
+            imgui.PopItemWidth()
+            imgui.SameLine(0, 14)
+            imgui.Checkbox(u8"Броня##asg_arm", actor_mod.assign_armor_bool)
+
+            imgui.PushItemWidth(80)
+            imgui.InputText(u8"Время (МСК)##asg_tm", actor_mod.assign_time_buf)
+            imgui.PopItemWidth()
+            imgui.PushItemWidth(-1)
+            imgui.Text(u8"Комментарий:"); imgui.InputText("##asg_cm", actor_mod.assign_comment_buf)
+            imgui.PopItemWidth()
+
+            imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+            if imgui.Button(fa.ICON_CHECK .. u8" Сохранить##asg_save", imgui.ImVec2(180, 28)) then
+                local ev = actor_mod.assign_event_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
+                local nk = actor_mod.assign_nick_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
+                local rl = actor_mod.assign_role_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
+                if ev == "" or nk == "" or rl == "" then
+                    showToast("Заполните ивент, ник и роль!")
+                else
+                    table.insert(actor_mod.assignments, 1, {
+                        id = "asg_" .. tostring(os.time()),
+                        event = ev,
+                        nick = nk,
+                        role = rl,
+                        skin = actor_mod.assign_skin_int.v,
+                        weapon = actor_mod.assign_weapon_int.v,
+                        armor = actor_mod.assign_armor_bool.v,
+                        time_msk = actor_mod.assign_time_buf.v,
+                        comment = actor_mod.assign_comment_buf.v,
+                        created_by = safeU8(clientName or "Curator"),
+                    })
+                    actor_mod.pushAssignments("Роль назначена и сохранена!")
+                    actor_mod.assign_modal_open = false
+                    imgui.CloseCurrentPopup()
+                end
+            end
+            imgui.SameLine()
+            if imgui.Button(u8"Отмена##asg_canc", imgui.ImVec2(100, 28)) then
+                actor_mod.assign_modal_open = false
+                imgui.CloseCurrentPopup()
+            end
+            imgui.EndPopup()
+        end
+    end
+end
+
+
 local function drawRolesTab(t)
+    local function drawActSub(key, label, w)
+        local act = (actor_mod.subtab == key)
+        if act then
+            imgui.PushStyleColor(imgui.Col.Button, t.accent)
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+        else
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.90))
+        end
+        if imgui.Button(label, imgui.ImVec2(w, 28)) then
+            actor_mod.subtab = key
+        end
+        imgui.PopStyleColor(act and 2 or 1)
+    end
+
+    drawActSub("roles", fa.ICON_USERS .. u8" Роли##act_sub_roles", 120)
+    imgui.SameLine()
+    drawActSub("assignments", fa.ICON_CALENDAR .. u8" Назначения##act_sub_asg", 140)
+    imgui.SameLine()
+    drawActSub("anims", fa.ICON_PLAY .. u8" Анимации##act_sub_anims", 130)
+    imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+
+    if actor_mod.subtab == "assignments" then
+        actor_mod.drawAssignmentsTab(t)
+        return
+    elseif actor_mod.subtab == "anims" then
+        actor_mod.drawAnimationsTab(t)
+        return
+    end
+
     imgui.TextColored(t.accent, u8"Роли")
     imgui.SameLine(imgui.GetWindowWidth() - 150)
         if imgui.Button(fa.ICON_PLUS .. u8"  Добавить##add_role", imgui.ImVec2(140, 26)) then
@@ -4861,7 +7318,7 @@ local function drawSettingsTab(t)
     imgui.BeginGroup()
 
         local showSmsCard = hasAccess("advertising")
-        local showGhCard  = isAdManager()
+        local showGhCard  = false
 
         -- 4. Карточка игрового процесса и оптимизации (стильные строки-тумблеры)
         local tweaksH = 228
@@ -5466,9 +7923,919 @@ photographer_subtab = "gallery" -- "gallery" | "reports"
 local drawGalleryTab   -- форвард-объявление, тела ниже
 local drawReportsTab
 
-local function drawPhotographerTab(t)
-    imgui.TextColored(t.accent, fa.ICON_DESKTOP .. u8" ФОТОГРАФ")
+-- ============================================================
+--  МОДУЛЬ ФОТОГРАФА (CamHack, Режим съёмки, Погода, Посещаемость)
+-- ============================================================
+photo_mod = {
+    subtab = "cam", -- "cam" | "weather" | "attendance"
+
+    -- Быстрый режим съёмки
+    shoot_mode      = false,
+    shoot_hide_hud  = imgui.ImBool(true),
+    shoot_movie     = imgui.ImBool(true),
+    shoot_f2        = imgui.ImBool(true),
+
+    -- Встроенный CamHack (адаптирован из nyt_camhunt)
+    cam_active       = false,
+    cam_speed        = imgui.ImFloat(0.65),
+    cam_sens         = imgui.ImFloat(0.55),
+    cam_smooth       = imgui.ImFloat(0.35),
+    cam_fov          = imgui.ImFloat(70.0),
+    cam_freeze       = imgui.ImBool(true),
+    cam_hide_hud     = imgui.ImBool(true),
+    cam_hk_alt       = imgui.ImBool(boolFromSetting(mainIni.settings.cam_hk_alt or "true")),
+    cam_hk_ctrl      = imgui.ImBool(boolFromSetting(mainIni.settings.cam_hk_ctrl or "false")),
+    cam_hk_shift     = imgui.ImBool(boolFromSetting(mainIni.settings.cam_hk_shift or "false")),
+    cam_hk_key       = imgui.ImInt(tonumber(mainIni.settings.cam_hk_key) or 67), -- 67 = C
+    cam_hk_waiting   = false,
+    cam_hk_prev_down = false,
+    cam_x = 0.0, cam_y = 0.0, cam_z = 0.0,
+    cam_tx = 0.0, cam_ty = 0.0, cam_tz = 0.0,
+    cam_yaw = 0.0, cam_pitch = 0.0,
+    cam_tyaw = 0.0, cam_tpitch = 0.0,
+    cam_last_clock = 0,
+    cam_ffi_ready = false,
+
+    -- Погода и время (клиентские)
+    weather_lock     = imgui.ImBool(false),
+    weather_id       = imgui.ImInt(1),
+    time_hour        = imgui.ImInt(14),
+    time_min         = imgui.ImInt(0),
+    weather_textures = {},
+    weather_checked  = {},
+    weather_selected = 0,
+    logo_tex         = nil,
+    logo_checked     = false,
+
+    -- Учёт посещаемости фотографов по стрим-зоне
+    att_active       = false,
+    att_last_scan    = 0,
+    att_event_buf    = imgui.ImBuffer("", 96),
+    att_manual_buf   = imgui.ImBuffer("", 32),
+    att_captured     = {}, -- { { nick=..., first_msk=..., last_msk=..., count=... }, ... }
+    att_reports      = {}, -- сохранённые локально отчёты
+}
+
+PHOTO_REPORTS_PATH = "moonloader\\config\\TRPcomm Manager Config\\photo-reports.ini"
+
+function photo_mod.loadReports()
+    local f = io.open(PHOTO_REPORTS_PATH, "r")
+    if not f then return end
+    f:close()
+    local ini = inicfg.load({ reports = { count = "0" } }, PHOTO_REPORTS_PATH)
+    if not ini or not ini.reports then return end
+    local cnt = tonumber(ini.reports.count) or 0
+    photo_mod.att_reports = {}
+    for i = 1, cnt do
+        local ev = ini.reports["r" .. i .. "_event"]
+        local dt = ini.reports["r" .. i .. "_date"]
+        local mb = ini.reports["r" .. i .. "_members"]
+        if ev and mb then
+            photo_mod.att_reports[#photo_mod.att_reports + 1] = {
+                event = ev,
+                date = dt or "",
+                members = mb,
+            }
+        end
+    end
+end
+
+function photo_mod.saveReports()
+    local cfg = { reports = { count = tostring(#photo_mod.att_reports) } }
+    for i, r in ipairs(photo_mod.att_reports) do
+        cfg.reports["r" .. i .. "_event"]   = r.event
+        cfg.reports["r" .. i .. "_date"]    = r.date
+        cfg.reports["r" .. i .. "_members"] = r.members
+    end
+    inicfg.save(cfg, PHOTO_REPORTS_PATH)
+end
+
+photo_mod.loadReports()
+
+function photo_mod.initWinApi()
+    if photo_mod.cam_ffi_ready then return true end
+    local ok, ffi_mod = pcall(require, 'ffi')
+    if not ok or not ffi_mod then return false end
+    pcall(ffi_mod.cdef, [[
+        typedef struct { long x; long y; } PHOTO_POINT;
+        int GetCursorPos(PHOTO_POINT* lpPoint);
+        int SetCursorPos(int X, int Y);
+        int GetSystemMetrics(int nIndex);
+    ]])
+    photo_mod.ffi = ffi_mod
+    photo_mod.pt = ffi_mod.new("PHOTO_POINT")
+    photo_mod.cam_ffi_ready = true
+    return true
+end
+
+function photo_mod.pressF2()
+    lua_thread.create(function()
+        setVirtualKeyDown(0x71, true) -- VK_F2
+        wait(60)
+        setVirtualKeyDown(0x71, false)
+    end)
+end
+
+function photo_mod.toggleShootMode(state)
+    if state == nil then state = not photo_mod.shoot_mode end
+    photo_mod.shoot_mode = state
+    if state then
+        if photo_mod.shoot_hide_hud.v then
+            displayHud(false)
+            displayRadar(false)
+        end
+        if photo_mod.shoot_movie.v then
+            sampSendChat("/movie")
+        end
+        if photo_mod.shoot_f2.v then
+            photo_mod.pressF2()
+        end
+        showToast("Режим съёмки включён")
+    else
+        displayHud(true)
+        displayRadar(true)
+        if photo_mod.shoot_movie.v then
+            sampSendChat("/movie")
+        end
+        if photo_mod.shoot_f2.v then
+            photo_mod.pressF2()
+        end
+        showToast("Режим съёмки выключен")
+    end
+end
+
+function photo_mod.startCam()
+    if photo_mod.cam_active then return end
+    local cx, cy, cz = getActiveCameraCoordinates()
+    local lx, ly, lz = getActiveCameraPointAt()
+    local dx, dy, dz = lx - cx, ly - cy, lz - cz
+    local distXY = math.sqrt(dx * dx + dy * dy)
+    if distXY < 0.001 then distXY = 0.001 end
+
+    photo_mod.cam_x, photo_mod.cam_y, photo_mod.cam_z = cx, cy, cz
+    photo_mod.cam_tx, photo_mod.cam_ty, photo_mod.cam_tz = cx, cy, cz
+    photo_mod.cam_yaw   = math.atan2(dy, dx)
+    photo_mod.cam_pitch = math.atan2(dz, distXY)
+    photo_mod.cam_tyaw   = photo_mod.cam_yaw
+    photo_mod.cam_tpitch = photo_mod.cam_pitch
+    photo_mod.cam_last_clock = os.clock()
+    photo_mod.cam_active = true
+
+    if photo_mod.cam_freeze.v then
+        freezeCharPosition(PLAYER_PED, true)
+    end
+    if photo_mod.cam_hide_hud.v then
+        displayHud(false)
+        displayRadar(false)
+    end
+
+    if photo_mod.initWinApi() then
+        local sw = photo_mod.ffi.C.GetSystemMetrics(0)
+        local sh = photo_mod.ffi.C.GetSystemMetrics(1)
+        photo_mod.ffi.C.SetCursorPos(math.floor(sw * 0.5), math.floor(sh * 0.5))
+    end
+    showToast("CamHack включён")
+end
+
+function photo_mod.stopCam()
+    if not photo_mod.cam_active then return end
+    photo_mod.cam_active = false
+    restoreCameraJumpcut()
+    setCameraBehindPlayer()
+    cameraSetLerpFov(70.0, 70.0, 50, true)
+    freezeCharPosition(PLAYER_PED, false)
+    if photo_mod.cam_hide_hud.v and not photo_mod.shoot_mode then
+        displayHud(true)
+        displayRadar(true)
+    end
+    showToast("CamHack выключен")
+end
+
+function photo_mod.toggleCam()
+    if photo_mod.cam_active then photo_mod.stopCam() else photo_mod.startCam() end
+end
+
+function photo_mod.isPhotographerNick(name)
+    local list = access_lists and access_lists["photographers"] or {}
+    local low = tostring(name or ""):lower()
+    for _, v in ipairs(list) do
+        if tostring(v):lower() == low then return true end
+    end
+    return false
+end
+
+function photo_mod.scanStreamPhotographers()
+    local st = getServerTime()
+    local timeStr = string.format("%02d:%02d:%02d", st.hour, st.min, st.sec)
+
+    local function addOrUpdate(nick)
+        if not nick or nick == "" then return end
+        local low = nick:lower()
+        for _, item in ipairs(photo_mod.att_captured) do
+            if item.nick:lower() == low then
+                item.last_msk = timeStr
+                item.count = item.count + 1
+                return
+            end
+        end
+        photo_mod.att_captured[#photo_mod.att_captured + 1] = {
+            nick = nick,
+            first_msk = timeStr,
+            last_msk = timeStr,
+            count = 1,
+        }
+        sampAddChatMessage('{5B85C4}[TRPcomm Фото] {FFFFFF}В стрим-зоне зафиксирован фотограф: {5B85C4}' .. nick, -1)
+    end
+
+    if clientName and photo_mod.isPhotographerNick(clientName) then
+        addOrUpdate(clientName)
+    end
+
+    local maxId = sampGetMaxPlayerId(false) or 999
+    for pid = 0, maxId do
+        if sampIsPlayerConnected(pid) then
+            local okChar, ped = sampGetCharHandleBySampPlayerId(pid)
+            if okChar and ped and doesCharExist(ped) then
+                local name = sampGetPlayerNickname(pid)
+                if name and photo_mod.isPhotographerNick(name) then
+                    addOrUpdate(name)
+                end
+            end
+        end
+    end
+end
+
+function photo_mod.getHotkeyLabel()
+    local parts = {}
+    if photo_mod.cam_hk_ctrl.v then parts[#parts + 1] = "Ctrl" end
+    if photo_mod.cam_hk_alt.v then parts[#parts + 1] = "Alt" end
+    if photo_mod.cam_hk_shift.v then parts[#parts + 1] = "Shift" end
+    local k = photo_mod.cam_hk_key.v
+    local kName = (keyNames and keyNames[k]) or (k >= 65 and k <= 90 and string.char(k)) or ("#" .. tostring(k))
+    parts[#parts + 1] = kName
+    return table.concat(parts, " + ")
+end
+
+function photo_mod.tick()
+    -- 0. Обработка назначения и нажатия бинда CamHack
+    if photo_mod.cam_hk_waiting then
+        for vk = 8, 222 do
+            if vk ~= 16 and vk ~= 17 and vk ~= 18 and vk ~= 160 and vk ~= 161 and vk ~= 162 and vk ~= 163 and vk ~= 164 and vk ~= 165 then
+                if isKeyDown(vk) then
+                    if vk == 27 then -- Esc
+                        photo_mod.cam_hk_waiting = false
+                    else
+                        photo_mod.cam_hk_ctrl.v  = isKeyDown(0x11)
+                        photo_mod.cam_hk_alt.v   = isKeyDown(0x12)
+                        photo_mod.cam_hk_shift.v = isKeyDown(0x10)
+                        photo_mod.cam_hk_key.v   = vk
+                        photo_mod.cam_hk_waiting = false
+                        saveSettings()
+                        showToast("Бинд CamHack: " .. photo_mod.getHotkeyLabel())
+                    end
+                    break
+                end
+            end
+        end
+    elseif isSampAvailable() and not sampIsChatInputActive() and not sampIsDialogActive() then
+        local ctrlOk  = (not photo_mod.cam_hk_ctrl.v)  or isKeyDown(0x11)
+        local altOk   = (not photo_mod.cam_hk_alt.v)   or isKeyDown(0x12)
+        local shiftOk = (not photo_mod.cam_hk_shift.v) or isKeyDown(0x10)
+        local keyOk   = isKeyDown(photo_mod.cam_hk_key.v)
+        local comboDown = ctrlOk and altOk and shiftOk and keyOk
+        if comboDown and not photo_mod.cam_hk_prev_down then
+            photo_mod.toggleCam()
+        end
+        photo_mod.cam_hk_prev_down = comboDown
+    end
+
+    -- 1. Удержание погоды и времени
+    if photo_mod.weather_lock.v then
+        forceWeatherNow(photo_mod.weather_id.v)
+        setTimeOfDay(photo_mod.time_hour.v, photo_mod.time_min.v)
+    end
+
+    -- 2. Скан посещаемости по стрим-зоне раз в 1 сек
+    if photo_mod.att_active and os.time() ~= photo_mod.att_last_scan then
+        photo_mod.att_last_scan = os.time()
+        photo_mod.scanStreamPhotographers()
+    end
+
+    -- 3. Движение CamHack
+    if not photo_mod.cam_active then return end
+    local nowClock = os.clock()
+    local dt = nowClock - (photo_mod.cam_last_clock or nowClock)
+    if dt <= 0 or dt > 0.1 then dt = 0.016 end
+    photo_mod.cam_last_clock = nowClock
+
+    local uiBusy = main_window_state.v or sampIsChatInputActive() or sampIsDialogActive()
+    if not uiBusy then
+        -- Мышь
+        if photo_mod.initWinApi() then
+            local sw = photo_mod.ffi.C.GetSystemMetrics(0)
+            local sh = photo_mod.ffi.C.GetSystemMetrics(1)
+            local cx, cy = math.floor(sw * 0.5), math.floor(sh * 0.5)
+            photo_mod.ffi.C.GetCursorPos(photo_mod.pt)
+            local mdx = photo_mod.pt.x - cx
+            local mdy = photo_mod.pt.y - cy
+            if mdx ~= 0 or mdy ~= 0 then
+                local s = photo_mod.cam_sens.v * 0.0025
+                photo_mod.cam_tyaw   = photo_mod.cam_tyaw - mdx * s
+                photo_mod.cam_tpitch = photo_mod.cam_tpitch - mdy * s
+                photo_mod.ffi.C.SetCursorPos(cx, cy)
+            end
+        end
+
+        -- Стрелки как доп. поворот
+        local arrowRot = 1.6 * dt * photo_mod.cam_sens.v
+        if isKeyDown(0x25) then photo_mod.cam_tyaw = photo_mod.cam_tyaw + arrowRot end -- Left
+        if isKeyDown(0x27) then photo_mod.cam_tyaw = photo_mod.cam_tyaw - arrowRot end -- Right
+        if isKeyDown(0x26) then photo_mod.cam_tpitch = photo_mod.cam_tpitch + arrowRot end -- Up
+        if isKeyDown(0x28) then photo_mod.cam_tpitch = photo_mod.cam_tpitch - arrowRot end -- Down
+
+        if photo_mod.cam_tpitch > 1.48 then photo_mod.cam_tpitch = 1.48 end
+        if photo_mod.cam_tpitch < -1.48 then photo_mod.cam_tpitch = -1.48 end
+
+        -- Движение WASD + Q/E + Space/Ctrl
+        local spd = photo_mod.cam_speed.v * 35.0 * dt
+        if isKeyDown(0xA0) then spd = spd * 3.0 end -- LShift ускорение
+        if isKeyDown(0xA4) then spd = spd * 0.25 end -- LAlt замедление
+
+        local fx = math.cos(photo_mod.cam_yaw) * math.cos(photo_mod.cam_pitch)
+        local fy = math.sin(photo_mod.cam_yaw) * math.cos(photo_mod.cam_pitch)
+        local fz = math.sin(photo_mod.cam_pitch)
+        local rx = math.cos(photo_mod.cam_yaw - math.pi * 0.5)
+        local ry = math.sin(photo_mod.cam_yaw - math.pi * 0.5)
+
+        if isKeyDown(0x57) then -- W
+            photo_mod.cam_tx = photo_mod.cam_tx + fx * spd
+            photo_mod.cam_ty = photo_mod.cam_ty + fy * spd
+            photo_mod.cam_tz = photo_mod.cam_tz + fz * spd
+        end
+        if isKeyDown(0x53) then -- S
+            photo_mod.cam_tx = photo_mod.cam_tx - fx * spd
+            photo_mod.cam_ty = photo_mod.cam_ty - fy * spd
+            photo_mod.cam_tz = photo_mod.cam_tz - fz * spd
+        end
+        if isKeyDown(0x44) then -- D
+            photo_mod.cam_tx = photo_mod.cam_tx + rx * spd
+            photo_mod.cam_ty = photo_mod.cam_ty + ry * spd
+        end
+        if isKeyDown(0x41) then -- A
+            photo_mod.cam_tx = photo_mod.cam_tx - rx * spd
+            photo_mod.cam_ty = photo_mod.cam_ty - ry * spd
+        end
+        if isKeyDown(0x20) or isKeyDown(0x45) then -- Space / E вверх
+            photo_mod.cam_tz = photo_mod.cam_tz + spd
+        end
+        if isKeyDown(0xA2) or isKeyDown(0x51) then -- LCtrl / Q вниз
+            photo_mod.cam_tz = photo_mod.cam_tz - spd
+        end
+
+        -- FOV: Numpad + / - и R сброс
+        if isKeyDown(0x6B) or isKeyDown(0xBB) then
+            photo_mod.cam_fov.v = math.max(15.0, photo_mod.cam_fov.v - 35.0 * dt)
+        end
+        if isKeyDown(0x6D) or isKeyDown(0xBD) then
+            photo_mod.cam_fov.v = math.min(115.0, photo_mod.cam_fov.v + 35.0 * dt)
+        end
+        if isKeyDown(0x52) then -- R
+            photo_mod.cam_fov.v = 70.0
+        end
+    end
+
+    -- Плавная интерполяция позиции и углов
+    local k = math.min(1.0, (1.05 - photo_mod.cam_smooth.v) * 18.0 * dt)
+    if k < 0.05 then k = 0.05 end
+    photo_mod.cam_x = photo_mod.cam_x + (photo_mod.cam_tx - photo_mod.cam_x) * k
+    photo_mod.cam_y = photo_mod.cam_y + (photo_mod.cam_ty - photo_mod.cam_y) * k
+    photo_mod.cam_z = photo_mod.cam_z + (photo_mod.cam_tz - photo_mod.cam_z) * k
+    photo_mod.cam_yaw   = photo_mod.cam_yaw + (photo_mod.cam_tyaw - photo_mod.cam_yaw) * k
+    photo_mod.cam_pitch = photo_mod.cam_pitch + (photo_mod.cam_tpitch - photo_mod.cam_pitch) * k
+
+    local lookX = photo_mod.cam_x + math.cos(photo_mod.cam_yaw) * math.cos(photo_mod.cam_pitch) * 10.0
+    local lookY = photo_mod.cam_y + math.sin(photo_mod.cam_yaw) * math.cos(photo_mod.cam_pitch) * 10.0
+    local lookZ = photo_mod.cam_z + math.sin(photo_mod.cam_pitch) * 10.0
+
+    setFixedCameraPosition(photo_mod.cam_x, photo_mod.cam_y, photo_mod.cam_z, 0.0, 0.0, 0.0)
+    pointCameraAtPoint(lookX, lookY, lookZ, 2)
+    cameraSetLerpFov(photo_mod.cam_fov.v, photo_mod.cam_fov.v, 50, true)
+end
+
+function photo_mod.drawCamTab(t)
+    local dl = imgui.GetWindowDrawList()
+    local fullW = imgui.GetWindowWidth() - 32
+    local gap = 12
+    local leftW = math.floor(fullW * 0.44)
+    local rightW = fullW - leftW - gap
+    local availH = math.max(320, imgui.GetContentRegionAvail().y)
+
+    -- ЛЕВАЯ КОЛОНКА: Видоискатель камеры (превью + скин + телеметрия) и главные кнопки
+    imgui.BeginGroup()
+        local vfH = availH - 84
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.windowBg.x, t.windowBg.y, t.windowBg.z, 0.88))
+        imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
+        imgui.BeginChild("PhotoViewfinderCard", imgui.ImVec2(leftW, vfH), true, imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse)
+            local dl = imgui.GetWindowDrawList()
+            local vp = imgui.GetCursorScreenPos()
+            local vw = leftW - 16
+            local vh = vfH - 16
+
+            -- Сетка правила третей (3x3)
+            local gridCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1.0, 1.0, 1.0, 0.07))
+            dl:AddLine(imgui.ImVec2(vp.x + vw * 0.333, vp.y), imgui.ImVec2(vp.x + vw * 0.333, vp.y + vh), gridCol)
+            dl:AddLine(imgui.ImVec2(vp.x + vw * 0.666, vp.y), imgui.ImVec2(vp.x + vw * 0.666, vp.y + vh), gridCol)
+            dl:AddLine(imgui.ImVec2(vp.x, vp.y + vh * 0.333), imgui.ImVec2(vp.x + vw, vp.y + vh * 0.333), gridCol)
+            dl:AddLine(imgui.ImVec2(vp.x, vp.y + vh * 0.666), imgui.ImVec2(vp.x + vw, vp.y + vh * 0.666), gridCol)
+
+            -- Уголки видоискателя [ ]
+            local brkCol = imgui.ColorConvertFloat4ToU32(photo_mod.cam_active and imgui.ImVec4(0.28, 0.90, 0.52, 0.90) or imgui.ImVec4(0.45, 0.70, 1.00, 0.75))
+            local bLen = 16
+            dl:AddLine(vp, imgui.ImVec2(vp.x + bLen, vp.y), brkCol, 2.0)
+            dl:AddLine(vp, imgui.ImVec2(vp.x, vp.y + bLen), brkCol, 2.0)
+            dl:AddLine(imgui.ImVec2(vp.x + vw, vp.y), imgui.ImVec2(vp.x + vw - bLen, vp.y), brkCol, 2.0)
+            dl:AddLine(imgui.ImVec2(vp.x + vw, vp.y), imgui.ImVec2(vp.x + vw, vp.y + bLen), brkCol, 2.0)
+            dl:AddLine(imgui.ImVec2(vp.x, vp.y + vh), imgui.ImVec2(vp.x + bLen, vp.y + vh), brkCol, 2.0)
+            dl:AddLine(imgui.ImVec2(vp.x, vp.y + vh), imgui.ImVec2(vp.x, vp.y + vh - bLen), brkCol, 2.0)
+            dl:AddLine(imgui.ImVec2(vp.x + vw, vp.y + vh), imgui.ImVec2(vp.x + vw - bLen, vp.y + vh), brkCol, 2.0)
+            dl:AddLine(imgui.ImVec2(vp.x + vw, vp.y + vh), imgui.ImVec2(vp.x + vw, vp.y + vh - bLen), brkCol, 2.0)
+
+            -- Только логотип фотографов по центру
+            if not photo_mod.logo_checked then
+                photo_mod.logo_checked = true
+                local lPath = getWorkingDirectory() .. "\\resource\\TRPcomm Manager\\images\\photographer-logo.png"
+                if doesFileExist(lPath) then
+                    photo_mod.logo_tex = imgui.CreateTextureFromFile(lPath)
+                end
+            end
+            local cx = vp.x + vw * 0.5
+            local cy = vp.y + vh * 0.5
+            if photo_mod.logo_tex then
+                local savedP = imgui.GetCursorScreenPos()
+                imgui.SetCursorScreenPos(imgui.ImVec2(cx - 80, cy - 80))
+                imgui.Image(photo_mod.logo_tex, imgui.ImVec2(160, 160))
+                imgui.SetCursorScreenPos(savedP)
+            else
+                local phTxt = u8"(логотип фотографов)"
+                local phW = imgui.CalcTextSize(phTxt).x
+                dl:AddText(imgui.ImVec2(cx - phW * 0.5, cy - 8), imgui.ColorConvertFloat4ToU32(t.textDim), phTxt)
+            end
+        imgui.EndChild()
+        imgui.PopStyleVar()
+        imgui.PopStyleColor()
+
+        imgui.Spacing()
+
+        -- Две крупные кнопки под видоискателем
+        local btnW2 = math.floor((leftW - 8) * 0.5)
+        if photo_mod.shoot_mode then
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.72, 0.22, 0.24, 0.95))
+            if imgui.Button(fa.ICON_STOP .. u8" Стоп кадр##ph_sm_off", imgui.ImVec2(btnW2, 34)) then
+                photo_mod.toggleShootMode(false)
+            end
+            imgui.PopStyleColor()
+        else
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.18, 0.58, 0.36, 0.95))
+            if imgui.Button(fa.ICON_CAMERA .. u8" Режим съёмки##ph_sm_on", imgui.ImVec2(btnW2, 34)) then
+                photo_mod.toggleShootMode(true)
+            end
+            imgui.PopStyleColor()
+        end
+
+        imgui.SameLine(0, 8)
+
+        if photo_mod.cam_active then
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.72, 0.22, 0.24, 0.95))
+            if imgui.Button(fa.ICON_STOP .. u8" Стоп CamHack##ph_cam_off", imgui.ImVec2(btnW2, 34)) then
+                photo_mod.stopCam()
+            end
+            imgui.PopStyleColor()
+        else
+            imgui.PushStyleColor(imgui.Col.Button, t.button)
+            if imgui.Button(fa.ICON_VIDEO_CAMERA .. u8" CamHack (" .. photo_mod.getHotkeyLabel() .. ")##ph_cam_on", imgui.ImVec2(btnW2, 34)) then
+                photo_mod.startCam()
+            end
+            imgui.PopStyleColor()
+        end
+
+        imgui.TextColored(t.textDim, u8"Режим съёмки: /movie + F2 + скрытие HUD")
+    imgui.EndGroup()
+
+    imgui.SameLine(0, gap)
+
+    -- ПРАВАЯ КОЛОНКА: Все настройки камеры, бинд и компактный справочник клавиш
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.65))
+    imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
+    imgui.BeginChild("PhotoSettingsRightCard", imgui.ImVec2(rightW, availH), true, imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse)
+        local dl = imgui.GetWindowDrawList()
+        imgui.TextColored(t.accent, fa.ICON_SLIDERS .. u8" НАСТРОЙКИ КАМЕРЫ И СЪЁМКИ")
+        imgui.Separator()
+
+        imgui.PushItemWidth(rightW - 185)
+        imgui.SliderFloat(u8"Скорость полёта##ph_spd", photo_mod.cam_speed, 0.1, 5.0, "%.2f")
+        imgui.SliderFloat(u8"Чувствительность##ph_sns", photo_mod.cam_sens, 0.1, 3.0, "%.2f")
+        imgui.SliderFloat(u8"Плавность##ph_smth", photo_mod.cam_smooth, 0.0, 0.95, "%.2f")
+        if imgui.SliderFloat(u8"Угол обзора (FOV)##ph_fov", photo_mod.cam_fov, 15.0, 115.0, "%.0f") then
+            if photo_mod.cam_active then
+                cameraSetLerpFov(photo_mod.cam_fov.v, photo_mod.cam_fov.v, 50, true)
+            end
+        end
+        imgui.PopItemWidth()
+
+        imgui.Spacing()
+        imgui.Checkbox(u8"Заморозить персонажа##ph_frz", photo_mod.cam_freeze)
+        imgui.SameLine(0, 14)
+        imgui.Checkbox(u8"Скрывать HUD в CamHack##ph_chud", photo_mod.cam_hide_hud)
+
+        imgui.Checkbox(u8"Вводить /movie##ph_sm_mov", photo_mod.shoot_movie)
+        imgui.SameLine(0, 14)
+        imgui.Checkbox(u8"Нажимать F2##ph_sm_f2", photo_mod.shoot_f2)
+        imgui.SameLine(0, 14)
+        imgui.Checkbox(u8"Скрыть HUD##ph_sm_hud", photo_mod.shoot_hide_hud)
+
+        imgui.Spacing()
+        imgui.AlignTextToFramePadding()
+        imgui.TextColored(t.textDim, fa.ICON_KEYBOARD_O .. u8" Бинд CamHack:")
+        imgui.SameLine()
+        local hkBtnText = photo_mod.cam_hk_waiting and u8"Нажмите клавишу...##ph_hk_btn" or (photo_mod.getHotkeyLabel() .. "##ph_hk_btn")
+        local wasWaitingHk = photo_mod.cam_hk_waiting
+        if wasWaitingHk then imgui.PushStyleColor(imgui.Col.Button, t.accent) end
+        if imgui.Button(hkBtnText, imgui.ImVec2(145, 22)) then
+            photo_mod.cam_hk_waiting = true
+        end
+        if wasWaitingHk then imgui.PopStyleColor() end
+
+        imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+        imgui.TextColored(t.accent, fa.ICON_BOOK .. u8" КЛАВИШИ В CAMHACK:")
+
+        local col2W = math.floor((rightW - 24) * 0.5)
+        local function drawMiniKey(kTxt, descTxt, xOff, yPos)
+            local kp = imgui.ImVec2(xOff, yPos)
+            local bSz = imgui.CalcTextSize(kTxt)
+            local bw = math.max(58, bSz.x + 10)
+            local btnBg = imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.90)
+            dl:AddRectFilled(kp, imgui.ImVec2(kp.x + bw, kp.y + 18), imgui.ColorConvertFloat4ToU32(btnBg), 4.0)
+            dl:AddRect(kp, imgui.ImVec2(kp.x + bw, kp.y + 18), imgui.ColorConvertFloat4ToU32(imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.35)), 4.0)
+            dl:AddText(imgui.ImVec2(kp.x + (bw - bSz.x) * 0.5, kp.y + 2), imgui.ColorConvertFloat4ToU32(t.text), kTxt)
+            dl:AddText(imgui.ImVec2(kp.x + bw + 6, kp.y + 2), imgui.ColorConvertFloat4ToU32(t.text), descTxt)
+        end
+
+        local baseP = imgui.GetCursorScreenPos()
+        drawMiniKey("W A S D", u8"Полёт", baseP.x, baseP.y)
+        drawMiniKey(u8"Мышь", u8"Обзор", baseP.x + col2W, baseP.y)
+        drawMiniKey("Space/E", u8"Вверх", baseP.x, baseP.y + 22)
+        drawMiniKey("Ctrl/Q", u8"Вниз", baseP.x + col2W, baseP.y + 22)
+        drawMiniKey("LShift", u8"Ускорение x3", baseP.x, baseP.y + 44)
+        drawMiniKey("LAlt", u8"Медленно x0.25", baseP.x + col2W, baseP.y + 44)
+        drawMiniKey("+ / -", u8"Зум (FOV)", baseP.x, baseP.y + 66)
+        drawMiniKey("R", u8"Сброс FOV", baseP.x + col2W, baseP.y + 66)
+        imgui.Dummy(imgui.ImVec2(1, 88))
+    imgui.EndChild()
+    imgui.PopStyleVar()
+    imgui.PopStyleColor()
+end
+function photo_mod.getWeatherTexture(fileBase)
+    if photo_mod.weather_checked[fileBase] then
+        return photo_mod.weather_textures[fileBase]
+    end
+    photo_mod.weather_checked[fileBase] = true
+    local baseDir = getWorkingDirectory() .. "\\resource\\TRPcomm Manager\\images\\weather\\"
+    for _, ext in ipairs({ ".png", ".jpg", ".jpeg" }) do
+        local fullPath = baseDir .. fileBase .. ext
+        if doesFileExist(fullPath) then
+            local tex = imgui.CreateTextureFromFile(fullPath)
+            if tex then
+                photo_mod.weather_textures[fileBase] = tex
+                return tex
+            end
+        end
+    end
+    return nil
+end
+
+function photo_mod.drawWeatherTab(t)
+    local dl = imgui.GetWindowDrawList()
+    local fullW = imgui.GetWindowWidth() - 32
+    local gap = 12
+    local leftW = math.floor(fullW * 0.58)
+    local rightW = fullW - leftW - gap
+    local availH = math.max(280, imgui.GetContentRegionAvail().y)
+
+    local presets = {
+        { name = u8"Солнечный день",   file = "weather_1_sun",    h = 14, m = 0,  w = 1,  icon = fa.ICON_SUN_O,  col = imgui.ImVec4(0.95, 0.72, 0.20, 1.0) },
+        { name = u8"Золотой закат",    file = "weather_2_sunset", h = 19, m = 30, w = 10, icon = fa.ICON_SUN_O,  col = imgui.ImVec4(0.92, 0.44, 0.24, 1.0) },
+        { name = u8"Неоновая ночь",    file = "weather_3_night",  h = 23, m = 30, w = 0,  icon = fa.ICON_MOON_O, col = imgui.ImVec4(0.32, 0.42, 0.85, 1.0) },
+        { name = u8"Туманный рассвет", file = "weather_4_fog",    h = 6,  m = 15, w = 9,  icon = fa.ICON_CLOUD,  col = imgui.ImVec4(0.38, 0.68, 0.82, 1.0) },
+        { name = u8"Гроза и дождь",    file = "weather_5_rain",   h = 17, m = 0,  w = 8,  icon = fa.ICON_BOLT,   col = imgui.ImVec4(0.34, 0.50, 0.70, 1.0) },
+        { name = u8"Пасмурный нуар",   file = "weather_6_noir",   h = 16, m = 0,  w = 15, icon = fa.ICON_TINT,   col = imgui.ImVec4(0.48, 0.48, 0.56, 1.0) },
+    }
+
+    -- ЛЕВАЯ КОЛОНКА: Каталог пресетов (сетка 2x3 с картинками)
+    imgui.BeginGroup()
+        imgui.TextColored(t.accent, fa.ICON_PICTURE_O .. u8" КАТАЛОГ ПРЕСЕТОВ ПОГОДЫ")
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.65))
+        imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
+        imgui.BeginChild("PhotoWeatherCatalog", imgui.ImVec2(leftW, availH - 24), true, imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse)
+            local dl = imgui.GetWindowDrawList()
+            local innerW = leftW - 24
+            local cardGap = 10
+            local cW = math.floor((innerW - cardGap) * 0.5)
+            local innerH = availH - 54
+            local cH = math.max(76, math.floor((innerH - cardGap * 2) / 3))
+
+            for i, pr in ipairs(presets) do
+                local p = imgui.GetCursorScreenPos()
+                imgui.InvisibleButton("##ph_wcard_" .. i, imgui.ImVec2(cW, cH))
+                local isHov = imgui.IsItemHovered()
+                local isSel = (photo_mod.weather_selected == i)
+
+                if imgui.IsItemClicked(0) then
+                    photo_mod.weather_selected = i
+                    photo_mod.time_hour.v  = pr.h
+                    photo_mod.time_min.v   = pr.m
+                    photo_mod.weather_id.v = pr.w
+                    photo_mod.weather_lock.v = true
+                    forceWeatherNow(pr.w)
+                    setTimeOfDay(pr.h, pr.m)
+                    showToast("Применён пресет: " .. safeU8Decode(pr.name))
+                end
+
+                local tex = photo_mod.getWeatherTexture(pr.file)
+                if tex then
+                    local savedCur = imgui.GetCursorScreenPos()
+                    imgui.SetCursorScreenPos(p)
+                    imgui.Image(tex, imgui.ImVec2(cW, cH))
+                    imgui.SetCursorScreenPos(savedCur)
+                    -- Компактное затемнение снизу под текст
+                    dl:AddRectFilled(imgui.ImVec2(p.x, p.y + cH - 28), imgui.ImVec2(p.x + cW, p.y + cH),
+                        imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.05, 0.07, 0.12, 0.68)), 4.0)
+                else
+                    local bgA = isHov and 0.42 or 0.28
+                    dl:AddRectFilled(p, imgui.ImVec2(p.x + cW, p.y + cH),
+                        imgui.ColorConvertFloat4ToU32(imgui.ImVec4(pr.col.x * 0.35, pr.col.y * 0.35, pr.col.z * 0.35, 0.90)), 8.0)
+                    dl:AddRectFilled(p, imgui.ImVec2(p.x + cW, p.y + 4),
+                        imgui.ColorConvertFloat4ToU32(pr.col), 2.0)
+                    local icSz = imgui.CalcTextSize(pr.icon)
+                    dl:AddText(imgui.ImVec2(p.x + (cW - icSz.x) * 0.5, p.y + 14),
+                        imgui.ColorConvertFloat4ToU32(imgui.ImVec4(pr.col.x, pr.col.y, pr.col.z, bgA + 0.45)), pr.icon)
+                    dl:AddText(imgui.ImVec2(p.x + 8, p.y + cH - 18),
+                        imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.65, 0.70, 0.78, 0.65)),
+                        pr.file .. ".png")
+                end
+
+                local borderCol = isSel and t.accent or (isHov and imgui.ImVec4(0.95, 0.97, 1.0, 0.75) or imgui.ImVec4(0.28, 0.35, 0.48, 0.50))
+                dl:AddRect(p, imgui.ImVec2(p.x + cW, p.y + cH), imgui.ColorConvertFloat4ToU32(borderCol), 8.0, 15, isSel and 2.5 or 1.0)
+
+                local titleY = tex and (p.y + cH - 27) or (p.y + cH - 36)
+                dl:AddText(imgui.ImVec2(p.x + 8, titleY), imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1, 1, 1, 1)), pr.name)
+                if tex then
+                    dl:AddText(imgui.ImVec2(p.x + 8, p.y + cH - 14),
+                        imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.75, 0.82, 0.92, 0.90)),
+                        string.format("%02d:%02d  |  ID: %d", pr.h, pr.m, pr.w))
+                else
+                    dl:AddText(imgui.ImVec2(p.x + cW - 78, titleY),
+                        imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.80, 0.86, 0.95, 0.85)),
+                        string.format("%02d:%02d", pr.h, pr.m))
+                end
+
+                if i % 2 == 1 then
+                    imgui.SameLine(0, cardGap)
+                else
+                    imgui.Dummy(imgui.ImVec2(1, cardGap - 4))
+                end
+            end
+        imgui.EndChild()
+        imgui.PopStyleVar()
+        imgui.PopStyleColor()
+    imgui.EndGroup()
+
+    imgui.SameLine(0, gap)
+
+    -- ПРАВАЯ КОЛОНКА: Параметры погоды и времени с иконками
+    imgui.BeginGroup()
+        imgui.TextColored(t.accent, fa.ICON_SLIDERS .. u8" ПАРАМЕТРЫ ПОГОДЫ И ВРЕМЕНИ")
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.72))
+        imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
+        imgui.BeginChild("PhotoWeatherParams", imgui.ImVec2(rightW, availH - 24), true, imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse)
+            imgui.TextColored(t.textDim, fa.ICON_LOCK .. u8" Фиксация:")
+            imgui.Checkbox(u8"Удерживать погоду и время##ph_wlock", photo_mod.weather_lock)
+            if imgui.IsItemHovered() then
+                imgui.SetTooltip(u8"Не даёт серверу сбрасывать выбранное время и погоду")
+            end
+
+            imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+
+            local sldW = rightW - 24
+            imgui.TextColored(t.accent, fa.ICON_CLOCK_O .. u8"  Время суток (Час):")
+            imgui.PushItemWidth(sldW)
+            if imgui.SliderInt("##ph_wh", photo_mod.time_hour, 0, 23, u8"%d ч.") then
+                photo_mod.weather_lock.v = true
+                setTimeOfDay(photo_mod.time_hour.v, photo_mod.time_min.v)
+            end
+            imgui.PopItemWidth()
+            imgui.Spacing()
+
+            imgui.TextColored(t.accent, fa.ICON_CLOCK_O .. u8"  Минуты:")
+            imgui.PushItemWidth(sldW)
+            if imgui.SliderInt("##ph_wm", photo_mod.time_min, 0, 59, u8"%d мин.") then
+                photo_mod.weather_lock.v = true
+                setTimeOfDay(photo_mod.time_hour.v, photo_mod.time_min.v)
+            end
+            imgui.PopItemWidth()
+            imgui.Spacing()
+
+            imgui.TextColored(t.accent, fa.ICON_CLOUD .. u8"  ID погоды (GTA SA 0–45):")
+            imgui.PushItemWidth(sldW - 64)
+            if imgui.SliderInt("##ph_wid", photo_mod.weather_id, 0, 45, "ID: %d") then
+                photo_mod.weather_lock.v = true
+                forceWeatherNow(photo_mod.weather_id.v)
+            end
+            imgui.PopItemWidth()
+            imgui.SameLine(0, 4)
+            if imgui.Button("-##ph_w_m", imgui.ImVec2(26, 22)) and photo_mod.weather_id.v > 0 then
+                photo_mod.weather_id.v = photo_mod.weather_id.v - 1
+                photo_mod.weather_lock.v = true
+                forceWeatherNow(photo_mod.weather_id.v)
+            end
+            imgui.SameLine(0, 4)
+            if imgui.Button("+##ph_w_p", imgui.ImVec2(26, 22)) and photo_mod.weather_id.v < 45 then
+                photo_mod.weather_id.v = photo_mod.weather_id.v + 1
+                photo_mod.weather_lock.v = true
+                forceWeatherNow(photo_mod.weather_id.v)
+            end
+
+            imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+
+            if imgui.Button(fa.ICON_UNDO .. u8" Сбросить фиксацию##ph_wreset", imgui.ImVec2(sldW, 28)) then
+                photo_mod.weather_lock.v = false
+                photo_mod.weather_selected = 0
+                releaseWeather()
+                showToast("Фиксация погоды снята")
+            end
+
+            imgui.Spacing()
+            imgui.PushTextWrapPos(rightW - 18)
+            imgui.TextColored(t.textDim, fa.ICON_INFO_CIRCLE .. u8" Погода меняется только на вашем экране. Для превью кидайте скрины в resource/TRPcomm Manager/images/weather/.")
+            imgui.PopTextWrapPos()
+        imgui.EndChild()
+        imgui.PopStyleVar()
+        imgui.PopStyleColor()
+    imgui.EndGroup()
+end
+function photo_mod.drawAttendanceTab(t)
+    photo_mod.att_active = false
+    imgui.TextColored(t.accent, fa.ICON_LOCK .. u8" ПОСЕЩАЕМОСТЬ ФОТОГРАФОВ")
+    imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.65))
+    imgui.BeginChild("PhotoAttDisabled", imgui.ImVec2(-1, 90), true)
+        imgui.SetCursorPos(imgui.ImVec2(20, 24))
+        imgui.TextColored(t.text, fa.ICON_INFO_CIRCLE .. u8"  Раздел «Посещаемость» временно недоступен.")
+        imgui.SetCursorPos(imgui.ImVec2(20, 48))
+        imgui.TextColored(t.textDim, u8"  Функционал находится в разработке.")
+    imgui.EndChild()
+    imgui.PopStyleColor()
+    if true then return end
+    imgui.TextColored(t.accent, fa.ICON_USERS .. u8" УЧЁТ ПОСЕЩАЕМОСТИ ФОТОГРАФОВ (СТРИМ-ЗОНА)")
     imgui.Spacing()
+
+    -- Управление сканированием
+    if photo_mod.att_active then
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.72, 0.22, 0.24, 0.95))
+        if imgui.Button(fa.ICON_STOP .. u8" Остановить сбор##ph_att_stop", imgui.ImVec2(165, 28)) then
+            photo_mod.att_active = false
+            showToast("Сбор фотографов остановлен")
+        end
+        imgui.PopStyleColor()
+    else
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.18, 0.56, 0.36, 0.95))
+        if imgui.Button(fa.ICON_PLAY .. u8" Начать сбор (стрим)##ph_att_start", imgui.ImVec2(175, 28)) then
+            photo_mod.att_active = true
+            photo_mod.scanStreamPhotographers()
+            showToast("Сбор фотографов в стрим-зоне запущен")
+        end
+        imgui.PopStyleColor()
+    end
+
+    imgui.SameLine()
+    if imgui.Button(fa.ICON_REFRESH .. u8" Сканировать сейчас##ph_att_scan", imgui.ImVec2(160, 28)) then
+        photo_mod.scanStreamPhotographers()
+    end
+    imgui.SameLine()
+    if imgui.Button(fa.ICON_TRASH .. u8" Очистить##ph_att_clr", imgui.ImVec2(105, 28)) then
+        photo_mod.att_captured = {}
+    end
+
+    imgui.Spacing()
+    imgui.PushItemWidth(200)
+    imgui.InputText(u8"Добавить ник вручную##ph_att_m", photo_mod.att_manual_buf)
+    imgui.PopItemWidth()
+    imgui.SameLine()
+    if imgui.Button(fa.ICON_PLUS .. u8" Добавить##ph_att_add", imgui.ImVec2(110, 24)) then
+        local nk = u8:decode(photo_mod.att_manual_buf.v):gsub("%s+", "")
+        if nk ~= "" then
+            local st = getServerTime()
+            local tsStr = string.format("%02d:%02d:%02d", st.hour, st.min, st.sec)
+            photo_mod.att_captured[#photo_mod.att_captured + 1] = {
+                nick = nk, first_msk = tsStr, last_msk = tsStr, count = 1
+            }
+            photo_mod.att_manual_buf.v = ""
+        end
+    end
+
+    imgui.Spacing()
+    imgui.TextColored(t.textDim, string.format(u8"Зафиксировано фотографов в стрим-зоне: %d", #photo_mod.att_captured))
+    imgui.BeginChild("PhotoAttBox", imgui.ImVec2(-1, 130), true)
+    if #photo_mod.att_captured == 0 then
+        imgui.TextColored(t.textDim, u8"Список пуст. Нажмите «Начать сбор (стрим)» — скрипт запишет всех фотографов рядом.")
+    else
+        local delIdx = nil
+        for i, item in ipairs(photo_mod.att_captured) do
+            imgui.Text(string.format(u8"%d. %-20s  |  Вход: %s МСК  |  Посл.: %s МСК",
+                i, item.nick, item.first_msk, item.last_msk))
+            imgui.SameLine(imgui.GetWindowWidth() - 60)
+            if imgui.SmallButton(fa.ICON_TIMES .. "##ph_del_" .. i) then
+                delIdx = i
+            end
+        end
+        if delIdx then table.remove(photo_mod.att_captured, delIdx) end
+    end
+    imgui.EndChild()
+
+    imgui.Spacing()
+    imgui.PushItemWidth(260)
+    imgui.InputText(u8"Название ивента##ph_att_ev", photo_mod.att_event_buf)
+    imgui.PopItemWidth()
+    imgui.SameLine()
+    if imgui.Button(fa.ICON_FLOPPY_O .. u8" Сохранить отчёт##ph_att_save", imgui.ImVec2(150, 24)) then
+        local evName = photo_mod.att_event_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
+        if evName == "" or #photo_mod.att_captured == 0 then
+            showToast("Укажите название ивента и соберите фотографов!")
+        else
+            local nicks = {}
+            for _, it in ipairs(photo_mod.att_captured) do nicks[#nicks + 1] = it.nick end
+            local d = os.date("!*t", os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0))
+            local dtStr = string.format("%02d.%02d.%04d %02d:%02d", d.day, d.month, d.year, d.hour, d.min)
+            table.insert(photo_mod.att_reports, 1, {
+                event = evName,
+                date = dtStr,
+                members = table.concat(nicks, ", ")
+            })
+            photo_mod.saveReports()
+            showToast("Отчёт фотографов сохранён!")
+        end
+    end
+    imgui.SameLine()
+    if imgui.Button(fa.ICON_FILES_O .. u8" Копировать список##ph_att_copy", imgui.ImVec2(150, 24)) then
+        local nicks = {}
+        for _, it in ipairs(photo_mod.att_captured) do nicks[#nicks + 1] = it.nick end
+        imgui.SetClipboardText(table.concat(nicks, ", "))
+        showToast("Список скопирован в буфер")
+    end
+
+    imgui.Spacing()
+    imgui.TextColored(t.accent, string.format(u8"Сохранённые отчёты (%d):", #photo_mod.att_reports))
+    imgui.BeginChild("PhotoAttReportsBox", imgui.ImVec2(-1, math.max(90, imgui.GetContentRegionAvail().y)), true)
+    for i, r in ipairs(photo_mod.att_reports) do
+        imgui.TextColored(t.text, string.format("[%s] %s: %s", r.date, r.event, r.members))
+    end
+    imgui.EndChild()
+end
+
+
+local function drawPhotographerTab(t)
+    imgui.TextColored(t.accent, fa.ICON_CAMERA .. u8" ФОТОГРАФ")
+    imgui.Spacing()
+
+    local function drawPhotoBtn(key, label, w)
+        local active = (photo_mod.subtab == key)
+        if active then
+            imgui.PushStyleColor(imgui.Col.Button, t.accent)
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+        else
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.90))
+        end
+        if imgui.Button(label, imgui.ImVec2(w, 30)) then
+            photo_mod.subtab = key
+        end
+        imgui.PopStyleColor(active and 2 or 1)
+    end
+
+    drawPhotoBtn("cam", fa.ICON_VIDEO_CAMERA .. u8" Съёмка & CamHack##ph_t_cam", 185)
+    imgui.SameLine()
+    drawPhotoBtn("weather", fa.ICON_SUN_O .. u8" Погода и время##ph_t_wth", 155)
+    imgui.SameLine()
+    drawPhotoBtn("attendance", fa.ICON_LOCK .. u8" Посещаемость##ph_t_att", 155)
+
+    imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+
+    if photo_mod.subtab == "cam" then
+        photo_mod.drawCamTab(t)
+    elseif photo_mod.subtab == "weather" then
+        photo_mod.drawWeatherTab(t)
+    else
+        photo_mod.drawAttendanceTab(t)
+    end
+    if true then return end
 
     local pushed = 0
     if photographer_subtab == "gallery" then
@@ -6042,7 +9409,7 @@ end
 -- ============================================================
 --  КУРАТОРЫ: автозаполнение посещаемости (пункт 2)
 -- ============================================================
-local CURATOR_LIST_URL = "https://script.google.com/macros/s/AKfycbwhudcprJVYxSnMN0f57kaFGD9O4Fy3nPpGJwztmywrZL5CZCHT8M9EEQE2vaxGiQFn2g/exec"
+CURATOR_LIST_URL = ""
 local CURATOR_LIST_PATH = "moonloader\\config\\curators.txt"
 
 curator_list = {}
@@ -6382,7 +9749,7 @@ end
 -- ============================================================
 --  КУРАТОРЫ: АВТОЗАПОЛНЕНИЕ ПОСЕЩАЕМОСТИ АКТЁРОВ (v3.0)
 -- ============================================================
-ACTORS_DEFAULT_URL = "https://script.google.com/macros/s/AKfycbwAb8CpcQgee8dVZobbsZNTA1zDWQsF98B2glHXBurCPjfVwT7vsI_DOavIdQ0XEq1M-Q/exec"
+ACTORS_DEFAULT_URL = ""
 
 actors_event_name = imgui.ImBuffer("", 64)
 actors_active     = false
@@ -7226,14 +10593,12 @@ rlog = {
     staff = {
         ["winfered_brown"]     = { role = u8"Глава TRPcomm",                color = imgui.ImVec4(0.96, 0.32, 0.32, 1.0), icon = fa.ICON_STAR },
         ["marquis_inferno"]    = { role = u8"Заместитель главы TRPcomm",    color = imgui.ImVec4(0.96, 0.56, 0.22, 1.0), icon = fa.ICON_STAR },
-        ["sean_verstein"]      = { role = u8"Куратор актёров",              color = imgui.ImVec4(0.38, 0.76, 1.00, 1.0), icon = fa.ICON_USERS },
-        ["hajimurad_ghaziyev"] = { role = u8"Заместитель куратора актёров", color = imgui.ImVec4(0.32, 0.86, 0.68, 1.0), icon = fa.ICON_USER_PLUS },
+        ["hajimurad_ghaziyev"] = { role = u8"Куратор актёров",              color = imgui.ImVec4(0.38, 0.76, 1.00, 1.0), icon = fa.ICON_USERS },
         ["brooks_wade"]        = { role = u8"Куратор HR отдела",            color = imgui.ImVec4(0.76, 0.52, 0.98, 1.0), icon = fa.ICON_BULLHORN },
     },
     staff_order = {
         { nick = "Winfered_Brown",     key = "winfered_brown" },
         { nick = "Marquis_Inferno",    key = "marquis_inferno" },
-        { nick = "Sean_Verstein",      key = "sean_verstein" },
         { nick = "Hajimurad_Ghaziyev", key = "hajimurad_ghaziyev" },
         { nick = "Brooks_Wade",        key = "brooks_wade" },
     }
@@ -7572,7 +10937,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 3.2")
+        imgui.TextColored(t.textDim, u8 "•  Версия 3.3")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -7789,16 +11154,26 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
     local cleanTitle = title and title:gsub("{%x%x%x%x%x%x}", "") or ""
 
     -- 1. Предыдущее объявление ещё в очереди (только когда отправка объявлений TRPcomm активна)
-    if (ad_pending or ad_awaiting_next_city or ad_auto_send.v) and (cleanText:find("уже находится в очереди") or cleanText:find("Одно из ваших объявлений уже") or (dialogId == 45 and cleanText:find("уже находится"))) then
+    if ad_task_runner and ad_task_runner.active and ad_task_runner.state == "cancelling" and (cleanText:find("отменить") or cleanTitle:find("Отмена")) then
+        sampSendDialogResponse(dialogId, 1, 0, "")
+        return false
+    end
+
+    if (ad_pending or ad_awaiting_next_city) and (cleanText:find("уже находится в очереди") or cleanText:find("Одно из ваших объявлений уже")) then
+        if ad_pending_source == "task" and ad_task_runner and ad_task_runner.active then
+            sampSendDialogResponse(dialogId, 1, 0, "")
+            onTaskAdAlreadyInQueue()
+            return false
+        end
         ad_pending = false
         ad_pending_deadline = 0
         ad_awaiting_next_city = false
         ad_pending_cities = {}
         ad_pending_city_pos = 0
         sampSendDialogResponse(dialogId, 1, 0, "")
-        showToast("Предыдущее объявление ещё в очереди.")
+        showToast("Предыдущее объявление ещё в очереди (повтор через 15с).")
         if ad_auto_send.v then
-            ad_next_send_time = os.time() + (ad_interval_minutes.v * 60) + 2
+            ad_next_send_time = os.time() + 15
         end
         return false
     end
@@ -7806,7 +11181,7 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
     -- 2. В процессе отправки объявления
     if ad_pending then
         if dialogId == 3409 and (cleanTitle:find("Создание объявления") or cleanTitle:find("Создание")) then
-            ad_pending_deadline = os.time() + 2
+            ad_pending_deadline = os.time() + 6
             sampSendDialogResponse(dialogId, 1, 0, "")
             return false
         end
@@ -7817,8 +11192,14 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             incrementAdSentCount(ad_pending_text)
             logAdHistory(ad_pending_text, ad_pending_source, ad_pending_event_label)
             ad_text.v = ""
-            ad_awaiting_next_city = true
-            ad_next_city_at = os.time() + 3
+            if ad_pending_source == "task" and ad_task_runner and ad_task_runner.active then
+                onTaskAdQueuedInCity()
+            else
+                local cCode = (ad_pending_cities and ad_pending_cities[ad_pending_city_pos]) or ""
+                if logAdControl then logAdControl("sent", cCode, ad_pending_text, nil) end
+                ad_awaiting_next_city = true
+                ad_next_city_at = os.time() + 3
+            end
             return false
         end
         -- Уведомление об успешной отправке (репортер / в очередь публикации / без модерации / диалог 3412 / диалог 45)
@@ -7917,6 +11298,37 @@ sampev.onServerMessage = function(color, text)
 
     if text:find("Вы находитесь слишком далеко от игрока") then
         role_approve_distance_error = true
+    end
+
+    if ad_task_runner and ad_task_runner.active then
+        local cleanMsg = text:gsub("{%x%x%x%x%x%x}", "")
+        if ad_task_runner.state == "waiting_publish" then
+            local myNickLow = clientName and clientName:lower() or ""
+            if ((cleanMsg:find("Реклама") or cleanMsg:find("реклама")) and myNickLow ~= "" and cleanMsg:lower():find(myNickLow, 1, true))
+                or cleanMsg:find("Ваше объявление опубликовано")
+                or cleanMsg:find("объявление было опубликовано") then
+                onTaskAdPublished()
+            elseif cleanMsg:find("отклонил") or (cleanMsg:find("объявление") and cleanMsg:find("отклонено")) then
+                onTaskAdRejected()
+            end
+        end
+        if ad_pending_source == "task" then
+            if cleanMsg:find("Одно из ваших объявлений уже находится в очереди") then
+                onTaskAdAlreadyInQueue()
+                return
+            elseif cleanMsg:find("Нельзя отправлять рекламу на радио слишком часто") then
+                local waitSec = parseRetrySeconds(cleanMsg) or 15
+                ad_pending = false
+                ad_pending_deadline = 0
+                ad_task_runner.state = "cooldown"
+                ad_task_runner.next_action_at = os.time() + waitSec + 2
+                ad_task_runner.last_status_msg = u8(string.format("КД радио: повтор через %dс", waitSec + 2))
+                return
+            elseif cleanMsg:find("Ваш мобильный телефон выключен") then
+                stopAdTask("Телефон выключен — выполнение задачи остановлено.")
+                return
+            end
+        end
     end
 
     if (ad_pending or ad_awaiting_next_city or ad_auto_send.v) and text:find("Одно из ваших объявлений уже находится в очереди") then
@@ -9631,11 +13043,18 @@ do
             qsms.found_target_nick = nil
             qsms.number_timer_started = false
         end
+        local function cleanSmsNick(rawNick)
+            if not rawNick then return nil end
+            local n = rawNick:gsub("%s*%[%d+%]", ""):gsub("%s*%(%d+%)", "")
+            n = n:gsub("^%s+", ""):gsub("%s+$", ""):gsub("[%.%,:]+$", "")
+            return n
+        end
+
         if qsms.who then
-            local foundNick, number = ctext:match("Имя:%s*(%S+)%s+Телефон:%s*([%d%-]+)")
+            local foundNick, number = ctext:match("Имя:%s*(%S+).-Телефон:%s*([%d%-]+)")
             if number then
                 if foundNick then
-                    qsms.found_target_nick = qsms.found_target_nick or foundNick:gsub("%.$", "")
+                    qsms.found_target_nick = qsms.found_target_nick or cleanSmsNick(foundNick)
                 end
                 ensureLookupTimer()
                 local isOnline = (ctext:find("В СЕТИ") ~= nil) and (ctext:find("НЕ В СЕТИ") == nil)
@@ -9656,8 +13075,9 @@ do
             qsms.part = check_part
         end
         local srv_dir = qsms.current_server_name or qsms.getServerName() or "trinity"
-        local outcoming_sms, nickname, out_tel = ctext:match("^SMS: (.+) Для: (%S+) Тел: ([%d%-]+)$")
-        if outcoming_sms then
+        local outcoming_sms, raw_out_nick, out_tel = ctext:match("SMS:%s*(.-)%s+Для:%s*(%S+).-Тел:%s*([%d%-]+)")
+        local nickname = cleanSmsNick(raw_out_nick)
+        if outcoming_sms and nickname and nickname ~= "" then
             qsms.part = nil
             local lnickname = nickname:lower()
             if out_tel then qsms.number_cache = qsms.number_cache or {}; qsms.number_cache[lnickname] = out_tel end
@@ -9682,8 +13102,9 @@ do
             qsms.mcfg.append_value(value, qsms.dirname_chats.."\\"..srv_dir.."\\"..qsms.safe(lnickname).."\\chat.cfg")
             qsms.mcfg.save(qsms.chats[lnickname].set, qsms.dirname_chats.."\\"..srv_dir.."\\"..qsms.safe(lnickname).."\\set.cfg")
         end
-        local incoming_sms, in_nickname, in_tel = ctext:match("^SMS: (.+) От: (%S+) Тел: ([%d%-]+)$")
-        if incoming_sms then
+        local incoming_sms, raw_in_nick, in_tel = ctext:match("SMS:%s*(.-)%s+От:%s*(%S+).-Тел:%s*([%d%-]+)")
+        local in_nickname = cleanSmsNick(raw_in_nick)
+        if incoming_sms and in_nickname and in_nickname ~= "" then
             qsms.part = nil
             local lnickname = in_nickname:lower()
             if in_tel then qsms.number_cache = qsms.number_cache or {}; qsms.number_cache[lnickname] = in_tel end
@@ -10499,16 +13920,32 @@ function main()
     -- Запуск сетевых запросов в фоновом потоке (effil/async) с задержкой 2 сек,
     -- чтобы не создавать ни малейшей нагрузки на игру при входе и спавне.
     lua_thread.create(function()
-        wait(2000)
+        wait(2500)
+        local cfgDone = false
+        fetchRemoteConfig(function() cfgDone = true end)
+        local cfgWait = 0
+        while not cfgDone and cfgWait < 10000 do
+            wait(100)
+            cfgWait = cfgWait + 100
+        end
+        wait(200)
         checkForUpdates()
+        wait(200)
         loadAllAccessLists()
+        wait(200)
         fetchCalendarEvents()
+        wait(200)
         fetchBuiltinRoleTemplates()
+        wait(200)
         fetchAdRestrictions(true)
+        wait(200)
+        fetchAdTasks(true)
 
         while true do
             wait(60000)
             fetchAdRestrictions(false)
+            fetchAdTasks(false)
+            if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(false) end
         end
     end)
 
@@ -10524,6 +13961,13 @@ function main()
         event_card_timer = 210
     end)
 
+        sampRegisterChatCommand('trptoast', function(arg)
+        local msg = (arg and arg ~= "") and arg or "Тестовое уведомление TRPcomm Manager"
+        showToast(msg)
+    end)
+
+
+
     if qsms and qsms.init then
         qsms.init()
     end
@@ -10537,11 +13981,24 @@ function main()
         if qsms and qsms.tick then
             qsms.tick(qsmsChatOpen)
         end
+        if tickAdTaskRunner then
+            tickAdTaskRunner()
+        end
+        if photo_mod and photo_mod.tick then
+            photo_mod.tick()
+        end
 
         if ad_pending and not ad_awaiting_next_city and ad_pending_deadline > 0 and os.time() > ad_pending_deadline then
             ad_pending = false
             ad_pending_deadline = 0
-            sampAddChatMessage('{FFAA00}[TRPcomm] {FFFFFF}Ожидание диалогов сервера прервано — ответа не было.', -1)
+            if ad_pending_source == "task" and ad_task_runner and ad_task_runner.active then
+                ad_task_runner.state = "cooldown"
+                ad_task_runner.next_action_at = os.time() + 4
+                ad_task_runner.last_status_msg = u8"Таймаут диалога — повтор через 4с"
+            else
+                if ad_auto_send.v then ad_next_send_time = os.time() + 5 end
+                sampAddChatMessage('{FFAA00}[TRPcomm] {FFFFFF}Ожидание диалогов сервера прервано — повтор через 5 сек.', -1)
+            end
         end
         if ad_awaiting_next_city and os.time() > ad_next_city_at then
             advanceAfterNewsPopup()
@@ -10571,7 +14028,7 @@ function main()
             renderDrawBox(sw - 330, sh - 80, 320, 55, col_bg)
             renderDrawBox(sw - 330, sh - 80, 4, 55, col_accent)
             renderFontDrawText(toast_font, "TRPcomm Manager", sw - 318, sh - 75, col_accent)
-            renderFontDrawText(toast_font, toast_text, sw - 318, sh - 58, col_white)
+            renderFontDrawText(toast_font, safeU8Decode(toast_text), sw - 318, sh - 58, col_white)
         end
 
         if notifications_enabled.v and event_card_timer > 0 then
@@ -10608,9 +14065,9 @@ function main()
             end
 
             local textX = x0 + 14 + 44 + 14
-            local nameFitted = truncateToWidth(event_card_font_name, u8:decode(upcoming_event_name), cardW - (textX - x0) - 12)
+            local nameFitted = truncateToWidth(event_card_font_name, safeU8Decode(upcoming_event_name), cardW - (textX - x0) - 12)
             renderFontDrawText(event_card_font_name, nameFitted, textX, y0 + 14, col_white)
-            renderFontDrawText(event_card_font_time, "Начало: " .. upcoming_event_time, textX, y0 + 36, col_dim)
+            renderFontDrawText(event_card_font_time, "Начало: " .. safeU8Decode(upcoming_event_time), textX, y0 + 36, col_dim)
             renderFontDrawText(event_card_font_time, event_card_message, textX, y0 + 58, col_accent)
         end
 
@@ -10663,7 +14120,9 @@ function main()
         end
 
         if ad_auto_send.v and not ad_pending and os.time() >= ad_next_send_time then
-            if not ad_schedule_enabled.v or isServerTimeInSchedule() then
+            if sampIsDialogActive() or sampIsChatInputActive() then
+                ad_next_send_time = os.time() + 2
+            elseif not ad_schedule_enabled.v or isServerTimeInSchedule() then
                 triggerNextAdSend()
             end
         end
