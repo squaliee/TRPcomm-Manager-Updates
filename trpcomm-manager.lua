@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 3.3
+--  Актуальная версия: 3.4
 -- =========================
 
 imgui = require 'imgui'
@@ -149,7 +149,7 @@ local function hasAccess(sectionKey)
     return false
 end
 
-SCRIPT_VERSION = "3.3"
+SCRIPT_VERSION = "3.4"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 
 local function parseVersion(v)
@@ -2306,7 +2306,7 @@ end
 
 
 -- ============================================================
---  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.3)
+--  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.4)
 -- ============================================================
 AD_TASKS_RAW_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json"
 AD_TASKS_API_URL = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json"
@@ -2365,7 +2365,7 @@ function fetchRemoteConfig(onDone)
                 if cfg.roles_github_url and cfg.roles_github_url ~= "" then ROLES_GITHUB_URL = tostring(cfg.roles_github_url) end
                 if cfg.github_token and cfg.github_token ~= "" then
                     local low = clientName and clientName:lower() or ""
-                    if low == "brooks_wade" or low == "sean_verstein" then
+                    if low == "brooks_wade" or low == "sean_verstein" or low == "montell_holloway" then
                         REMOTE_GITHUB_TOKEN = tostring(cfg.github_token)
                     end
                 end
@@ -2415,6 +2415,8 @@ ad_task_edit_id         = nil
 ad_task_title_buf       = imgui.ImBuffer("", 128)
 ad_task_comment_buf     = imgui.ImBuffer("", 101)
 ad_task_texts_buf       = imgui.ImBuffer("", 2048)
+ad_task_variants        = {}
+ad_task_popup_until     = 0
 ad_task_city_ls         = imgui.ImBool(true)
 ad_task_city_sf         = imgui.ImBool(true)
 ad_task_city_lv         = imgui.ImBool(true)
@@ -2764,12 +2766,30 @@ function sendTaskNextCity()
     ad_task_runner.wait_schedule_notified = false
 
     ad_task_runner.city_idx = (ad_task_runner.city_idx % #task.cities) + 1
-    if ad_task_runner.city_idx == 1 then
-        ad_task_runner.text_idx = (ad_task_runner.text_idx % #task.texts) + 1
-    elseif ad_task_runner.text_idx == 0 then
-        ad_task_runner.text_idx = 1
+
+    local function pickWeightedTaskIdx(tsk)
+        local n = #(tsk.texts or {})
+        if n <= 1 then return 1 end
+        local wArr = type(tsk.weights) == "table" and tsk.weights or nil
+        local totalW = 0
+        for i = 1, n do
+            local w = (wArr and tonumber(wArr[i])) or 50
+            if w < 1 then w = 1 end
+            totalW = totalW + w
+        end
+        if totalW <= 0 then return math.random(1, n) end
+        local roll = math.random() * totalW
+        local acc = 0
+        for i = 1, n do
+            local w = (wArr and tonumber(wArr[i])) or 50
+            if w < 1 then w = 1 end
+            acc = acc + w
+            if roll <= acc then return i end
+        end
+        return n
     end
 
+    ad_task_runner.text_idx = pickWeightedTaskIdx(task)
     local cityCode = task.cities[ad_task_runner.city_idx]
     local textU8   = task.texts[ad_task_runner.text_idx] or task.texts[1]
     local textCp   = safeU8Decode(textU8)
@@ -2829,6 +2849,8 @@ function onTaskAdQueuedInCity()
     ad_pending = false
     ad_pending_deadline = 0
     ad_awaiting_next_city = false
+    ad_task_popup_until = os.time() + 6
+    ad_news_confirm_until = os.time() + 6
     ad_task_runner.state = "waiting_publish"
     ad_task_runner.cancel_deadline = os.time() + timeoutSec
     ad_task_runner.session_sent = ad_task_runner.session_sent + 1
@@ -2914,11 +2936,21 @@ end
 
 -- ---------- Модальные окна куратора ----------
 function openTaskModal(task)
+    ad_task_variants = {}
     if task then
         ad_task_edit_id = task.id
         ad_task_title_buf.v = tostring(task.title or "")
         ad_task_comment_buf.v = tostring(task.comment or "")
         ad_task_texts_buf.v = table.concat(task.texts or {}, "\n")
+        local wArr = type(task.weights) == "table" and task.weights or {}
+        for i, txt in ipairs(task.texts or {}) do
+            local w = tonumber(wArr[i]) or 50
+            if w < 1 then w = 1 elseif w > 100 then w = 100 end
+            ad_task_variants[#ad_task_variants + 1] = {
+                buf    = imgui.ImBuffer(tostring(txt or ""), AD_TEXT_BUFFER_SIZE),
+                weight = imgui.ImInt(w)
+            }
+        end
         local hasLs, hasSf, hasLv = false, false, false
         for _, c in ipairs(task.cities or {}) do
             if c == "ls" then hasLs = true end
@@ -2942,6 +2974,9 @@ function openTaskModal(task)
         ad_task_title_buf.v = ""
         ad_task_comment_buf.v = ""
         ad_task_texts_buf.v = ""
+        ad_task_variants = {
+            { buf = imgui.ImBuffer("", AD_TEXT_BUFFER_SIZE), weight = imgui.ImInt(50) }
+        }
         ad_task_city_ls.v = true
         ad_task_city_sf.v = true
         ad_task_city_lv.v = true
@@ -2957,7 +2992,11 @@ end
 function drawAdTaskModal(t)
     if not ad_task_modal_open then return end
     imgui.OpenPopup(u8"##ad_task_modal")
-    imgui.SetNextWindowSize(imgui.ImVec2(550, 540), imgui.Cond.Always)
+    if #ad_task_variants == 0 then
+        ad_task_variants = { { buf = imgui.ImBuffer("", AD_TEXT_BUFFER_SIZE), weight = imgui.ImInt(50) } }
+    end
+    local varListH = math.min(180, math.max(44, #ad_task_variants * 30 + 14))
+    imgui.SetNextWindowSize(imgui.ImVec2(760, 370 + varListH), imgui.Cond.Always)
     if imgui.BeginPopupModal(u8"##ad_task_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
         local hdr = ad_task_edit_id and u8"Редактирование задачи" or u8"Новая задача для рекламщиков"
         imgui.TextColored(t.accent, fa.ICON_TASKS .. " " .. hdr)
@@ -2974,8 +3013,52 @@ function drawAdTaskModal(t)
         imgui.PopItemWidth()
         imgui.Spacing()
 
-        imgui.Text(u8"1. Текст объявления (каждая строка — отдельный вариант, до 119 симв.):")
-        imgui.InputTextMultiline("##task_texts", ad_task_texts_buf, imgui.ImVec2(-1, 105))
+        imgui.Text(u8"1. Варианты объявлений и шанс выпадения (вес 1-100):")
+        imgui.SameLine(imgui.GetWindowWidth() - 165)
+        if imgui.SmallButton(fa.ICON_PLUS .. u8" Добавить вариант##add_tvar") then
+            ad_task_variants[#ad_task_variants + 1] = {
+                buf    = imgui.ImBuffer("", AD_TEXT_BUFFER_SIZE),
+                weight = imgui.ImInt(50)
+            }
+        end
+
+        local totalW = 0
+        for _, vr in ipairs(ad_task_variants) do
+            totalW = totalW + math.max(1, tonumber(vr.weight.v) or 1)
+        end
+        if totalW < 1 then totalW = 1 end
+
+        imgui.BeginChild("##task_variants_list", imgui.ImVec2(-1, varListH), true)
+        local delVarIdx = nil
+        for vi, vr in ipairs(ad_task_variants) do
+            imgui.PushID("tvar_" .. vi)
+            local cpLen = #safeU8Decode(vr.buf.v)
+            local pct = math.floor(((math.max(1, vr.weight.v) / totalW) * 100) + 0.5)
+            imgui.PushItemWidth(465)
+            imgui.InputText("##vt", vr.buf)
+            imgui.PopItemWidth()
+            imgui.SameLine(0, 6)
+            imgui.TextColored((cpLen > AD_TEXT_MAX) and imgui.ImVec4(1.0, 0.35, 0.35, 1.0) or t.textDim,
+                string.format("%d/%d", cpLen, AD_TEXT_MAX))
+            imgui.SameLine(0, 8)
+            imgui.PushItemWidth(68)
+            imgui.InputInt("##vw", vr.weight, 5, 10)
+            imgui.PopItemWidth()
+            if vr.weight.v < 1 then vr.weight.v = 1 elseif vr.weight.v > 100 then vr.weight.v = 100 end
+            imgui.SameLine(0, 6)
+            imgui.TextColored(t.accent, string.format("~%d%%", pct))
+            if #ad_task_variants > 1 then
+                imgui.SameLine(0, 6)
+                if imgui.SmallButton(fa.ICON_TIMES .. "##vdel") then
+                    delVarIdx = vi
+                end
+            end
+            imgui.PopID()
+        end
+        if delVarIdx then
+            table.remove(ad_task_variants, delVarIdx)
+        end
+        imgui.EndChild()
         imgui.Spacing()
 
         imgui.Text(u8"2. Время публикации (МСК):")
@@ -3026,7 +3109,15 @@ function drawAdTaskModal(t)
         if imgui.Button(fa.ICON_CHECK .. u8" Сохранить и отправить на GitHub##save_task", imgui.ImVec2(270, 30)) then
             local title = ad_task_title_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
             local comment = ad_task_comment_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
-            local texts = splitTaskTexts(ad_task_texts_buf.v)
+            local texts = {}
+            local weights = {}
+            for _, vr in ipairs(ad_task_variants) do
+                local s = vr.buf.v:gsub("^%s+", ""):gsub("%s+$", "")
+                if s ~= "" then
+                    texts[#texts + 1] = s
+                    weights[#weights + 1] = math.max(1, math.min(100, tonumber(vr.weight.v) or 50))
+                end
+            end
             local cities = {}
             if ad_task_city_ls.v then cities[#cities + 1] = "ls" end
             if ad_task_city_sf.v then cities[#cities + 1] = "sf" end
@@ -3040,6 +3131,7 @@ function drawAdTaskModal(t)
                     title = title,
                     comment = comment,
                     texts = texts,
+                    weights = weights,
                     cities = cities,
                     time_from = string.format("%02d:%02d", ad_task_from_h.v, ad_task_from_m.v),
                     time_to   = string.format("%02d:%02d", ad_task_to_h.v, ad_task_to_m.v),
@@ -3130,9 +3222,10 @@ ad_access_confirm_idx  = nil
 ad_access_confirm_nick = ""
 
 AD_PROTECTED_ACCESS_NICKS = {
-    ["winfered_brown"] = true,
-    ["brooks_wade"]    = true,
-    ["sean_verstein"]  = true,
+    ["winfered_brown"]   = true,
+    ["brooks_wade"]      = true,
+    ["sean_verstein"]    = true,
+    ["montell_holloway"] = true,
 }
 
 AD_ACCESS_FILES = {
@@ -3365,6 +3458,11 @@ end
 
 function hasGithubToken()
     return isDevNick()
+end
+
+function canManageHrAccess()
+    local low = clientName and clientName:lower() or ""
+    return isDevNick() or low == "montell_holloway"
 end
 
 -- ---------- Вкладка "Задачи" ----------
@@ -3732,20 +3830,34 @@ function drawHRControlTab(t)
         if okDate and okNick and okTime then
             filteredLogs[#filteredLogs + 1] = lg
             local st = tostring(lg.status or "sent")
-            kpiTotal = kpiTotal + 1
-            if st == "published" then kpiPub = kpiPub + 1
-            elseif st == "cancelled" then kpiCanc = kpiCanc + 1 end
+            local cPub, cSent, cCanc, cRej = 0, 0, 0, 0
+            if type(lg.counts) == "table" then
+                cPub  = tonumber(lg.counts.published) or 0
+                cSent = tonumber(lg.counts.sent) or 0
+                cCanc = tonumber(lg.counts.cancelled) or 0
+                cRej  = tonumber(lg.counts.rejected) or 0
+            else
+                if st == "published" then cPub = 1
+                elseif st == "cancelled" then cCanc = 1
+                elseif st == "rejected" then cRej = 1
+                else cSent = 1 end
+            end
+            local cTot = cPub + cSent + cCanc + cRej
+
+            kpiTotal = kpiTotal + cTot
+            kpiPub   = kpiPub   + cPub
+            kpiCanc  = kpiCanc  + cCanc
 
             local p = playerMap[nk]
             if not p then
                 p = { nick = nk, published = 0, sent = 0, cancelled = 0, rejected = 0, total = 0, last_time = "" }
                 playerMap[nk] = p
             end
-            p.total = p.total + 1
-            if st == "published" then p.published = p.published + 1
-            elseif st == "cancelled" then p.cancelled = p.cancelled + 1
-            elseif st == "rejected" then p.rejected = p.rejected + 1
-            else p.sent = p.sent + 1 end
+            p.total     = p.total     + cTot
+            p.published = p.published + cPub
+            p.sent      = p.sent      + cSent
+            p.cancelled = p.cancelled + cCanc
+            p.rejected  = p.rejected  + cRej
             if p.last_time == "" then p.last_time = (dStr .. " " .. tStr):gsub("^%s+", "") end
 
             local tTitle = tostring(lg.task_title or u8"Без задачи")
@@ -3755,11 +3867,11 @@ function drawHRControlTab(t)
                 tk = { title = tTitle, published = 0, sent = 0, cancelled = 0, rejected = 0, total = 0 }
                 taskMap[tTitle] = tk
             end
-            tk.total = tk.total + 1
-            if st == "published" then tk.published = tk.published + 1
-            elseif st == "cancelled" then tk.cancelled = tk.cancelled + 1
-            elseif st == "rejected" then tk.rejected = tk.rejected + 1
-            else tk.sent = tk.sent + 1 end
+            tk.total     = tk.total     + cTot
+            tk.published = tk.published + cPub
+            tk.sent      = tk.sent      + cSent
+            tk.cancelled = tk.cancelled + cCanc
+            tk.rejected  = tk.rejected  + cRej
         end
     end
 
@@ -3891,15 +4003,34 @@ function drawHRControlTab(t)
     end
     local logsH = math.max(160, imgui.GetContentRegionAvail().y)
     imgui.BeginChild("ControlLogsBox", imgui.ImVec2(-1, logsH), true)
-    if #filteredLogs == 0 then
+    local totalLogs = #filteredLogs
+    if totalLogs == 0 then
         imgui.TextColored(t.textDim, u8"Журнал за выбранный период пуст.")
     else
         local lBoxW = fullW - 22
-        for idx, lg in ipairs(filteredLogs) do
+        local lhH = 24
+        local rowStep = lhH + 2
+        local scrollY = imgui.GetScrollY()
+        local winH = imgui.GetWindowHeight()
+        local firstIdx = math.max(1, math.floor(scrollY / rowStep))
+        local lastIdx = math.min(totalLogs, math.ceil((scrollY + winH) / rowStep) + 2)
+        if firstIdx > 1 then
+            imgui.Dummy(imgui.ImVec2(1, (firstIdx - 1) * rowStep))
+        end
+        local cdl = imgui.GetWindowDrawList()
+        for idx = firstIdx, lastIdx do
+            local lg = filteredLogs[idx]
             local st = tostring(lg.status or "")
             local col = t.accent
             local statusLabel = u8"Очередь | Отказ: Нет"
-            if st == "published" then
+            if type(lg.counts) == "table" then
+                local cp = tonumber(lg.counts.published) or 0
+                local cs = tonumber(lg.counts.sent) or 0
+                local cc = tonumber(lg.counts.cancelled) or 0
+                local cr = tonumber(lg.counts.rejected) or 0
+                col = (cp > 0) and imgui.ImVec4(0.35, 0.90, 0.55, 1.0) or t.accent
+                statusLabel = string.format(u8"Опубл:%d Отпр:%d Отм:%d Откл:%d", cp, cs, cc, cr)
+            elseif st == "published" then
                 col = imgui.ImVec4(0.35, 0.90, 0.55, 1.0)
                 statusLabel = u8"Прошло | Отказ: Нет"
             elseif st == "cancelled" then
@@ -3910,25 +4041,27 @@ function drawHRControlTab(t)
                 statusLabel = u8"Отклонено"
             end
             local lp = imgui.GetCursorScreenPos()
-            local lhH = 24
             local bg = (idx % 2 == 0) and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1, 1, 1, 0.03))
                 or imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0, 0, 0, 0.12))
-            dl:AddRectFilled(lp, imgui.ImVec2(lp.x + lBoxW, lp.y + lhH), bg, 4.0)
-            dl:AddRectFilled(lp, imgui.ImVec2(lp.x + 3, lp.y + lhH), imgui.ColorConvertFloat4ToU32(col), 1.0)
+            cdl:AddRectFilled(lp, imgui.ImVec2(lp.x + lBoxW, lp.y + lhH), bg, 4.0)
+            cdl:AddRectFilled(lp, imgui.ImVec2(lp.x + 3, lp.y + lhH), imgui.ColorConvertFloat4ToU32(col), 1.0)
 
             local dtStr = cleanShortTime(lg.date_msk, lg.time_msk)
             imgui.SetCursorScreenPos(imgui.ImVec2(lp.x + 10, lp.y + 4))
             imgui.TextColored(col, string.format(
-                "[%s] %s (%s) | %s | %s: %s",
+                "[%s] %s (%s) | %s | %s",
                 dtStr,
                 tostring(lg.nick or ""), tostring(lg.city or ""),
                 statusLabel,
-                tostring(lg.task_title or ""), tostring(lg.text or "")
+                tostring(lg.task_title or "")
             ))
             if imgui.IsItemHovered() then
                 imgui.SetTooltip(u8"Игрок: " .. tostring(lg.nick or "") .. "\n" .. tostring(lg.text or ""))
             end
-            imgui.SetCursorScreenPos(imgui.ImVec2(lp.x, lp.y + lhH + 2))
+            imgui.SetCursorScreenPos(imgui.ImVec2(lp.x, lp.y + rowStep))
+        end
+        if lastIdx < totalLogs then
+            imgui.Dummy(imgui.ImVec2(1, (totalLogs - lastIdx) * rowStep))
         end
     end
     imgui.EndChild()
@@ -5457,11 +5590,11 @@ local function drawHRTab(t)
     drawSubBtn("ads", fa.ICON_BULLHORN .. u8" Реклама##hr_sub_ads", 125)
     imgui.SameLine()
     drawSubBtn("analytics", fa.ICON_PIE_CHART .. u8" Аналитика##hr_sub_analytics", 130)
-    if isAdManager() or hasGithubToken() then
+    if isAdManager() or canManageHrAccess() then
         imgui.SameLine()
         drawSubBtn("control", fa.ICON_EYE .. u8" Контроль##hr_sub_control", 125)
     end
-    if hasGithubToken() then
+    if canManageHrAccess() then
         imgui.SameLine()
         drawSubBtn("access", fa.ICON_KEY .. u8" Доступы##hr_sub_access", 125)
     end
@@ -5472,9 +5605,9 @@ local function drawHRTab(t)
         drawHRTasksTab(t)
     elseif hr_subtab == "ads" then
         drawHRAdsTab(t)
-    elseif hr_subtab == "control" and (isAdManager() or hasGithubToken()) then
+    elseif hr_subtab == "control" and (isAdManager() or canManageHrAccess()) then
         drawHRControlTab(t)
-    elseif hr_subtab == "access" and hasGithubToken() then
+    elseif hr_subtab == "access" and canManageHrAccess() then
         drawHRAccessTab(t)
     elseif hr_subtab == "messages" then
         drawHRMessagesTab(t)
@@ -10594,12 +10727,14 @@ rlog = {
         ["marquis_inferno"]    = { role = u8"Заместитель главы TRPcomm",    color = imgui.ImVec4(0.96, 0.56, 0.22, 1.0), icon = fa.ICON_STAR },
         ["hajimurad_ghaziyev"] = { role = u8"Куратор актёров",              color = imgui.ImVec4(0.38, 0.76, 1.00, 1.0), icon = fa.ICON_USERS },
         ["brooks_wade"]        = { role = u8"Куратор HR отдела",            color = imgui.ImVec4(0.76, 0.52, 0.98, 1.0), icon = fa.ICON_BULLHORN },
+        ["montell_holloway"]   = { role = u8"Зам. рекламного отдела",       color = imgui.ImVec4(0.64, 0.50, 0.94, 1.0), icon = fa.ICON_BULLHORN },
     },
     staff_order = {
         { nick = "Winfered_Brown",     key = "winfered_brown" },
         { nick = "Marquis_Inferno",    key = "marquis_inferno" },
         { nick = "Hajimurad_Ghaziyev", key = "hajimurad_ghaziyev" },
         { nick = "Brooks_Wade",        key = "brooks_wade" },
+        { nick = "Montell_Holloway",   key = "montell_holloway" },
     }
 }
 
@@ -10662,6 +10797,13 @@ function rlog.drawTab(t)
         if sampIsPlayerConnected(id) and not sampIsPlayerNpc(id) then
             local n = sampGetPlayerNickname(id)
             online[n:lower()] = id
+        end
+    end
+    local okMy, myId = sampGetPlayerIdByCharHandle(PLAYER_PED)
+    if okMy and myId then
+        local myNick = sampGetPlayerNickname(myId)
+        if myNick and myNick ~= "" then
+            online[myNick:lower()] = myId
         end
     end
 
@@ -10936,7 +11078,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 3.3")
+        imgui.TextColored(t.textDim, u8 "•  Версия 3.4")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -11201,11 +11343,12 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             end
             return false
         end
-        -- Уведомление об успешной отправке (репортер / в очередь публикации / без модерации / диалог 3412 / диалог 45)
+        -- Уведомление об успешной отправке (репортер / в очередь публикации / на модерацию / без модерации / диалог 3412 / диалог 45)
         if cleanText:find("репортер")
             or cleanText:find("отправлено в очередь")
             or cleanText:find("в очередь публикации")
             or cleanText:find("в очередь на публикацию")
+            or cleanText:find("принято на модерацию")
             or cleanText:find("без модерации")
             or cleanTitle:find("без модерации")
             or dialogId == 3412
@@ -11214,17 +11357,20 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             advanceAfterNewsPopup()
             return false
         end
-    elseif ad_awaiting_next_city then
+    elseif ad_awaiting_next_city or os.time() <= (ad_task_popup_until or 0) or os.time() <= (ad_news_confirm_until or 0) then
         if cleanText:find("репортер")
             or cleanText:find("отправлено в очередь")
             or cleanText:find("в очередь публикации")
             or cleanText:find("в очередь на публикацию")
+            or cleanText:find("принято на модерацию")
             or cleanText:find("без модерации")
             or cleanTitle:find("без модерации")
             or dialogId == 3412
             or (dialogId == 45 and cleanText:find("Ваше объявление")) then
             sampSendDialogResponse(dialogId, 1, 0, "")
-            advanceAfterNewsPopup()
+            if ad_awaiting_next_city then
+                advanceAfterNewsPopup()
+            end
             return false
         end
     else
