@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 3.4
+--  Актуальная версия: 3.5
 -- =========================
 
 imgui = require 'imgui'
@@ -44,48 +44,91 @@ local ACCESS_KEY_ALIASES = {
 
 access_lists = {} -- access_lists["photographers"] = {"Nick_One", ...} ; nil = ещё не загружен
 
-function performHttpGet(url, args, onSuccess, onError)
-    args = args or { timeout = 12 }
+_httpInChan    = nil
+_httpOutChan   = nil
+_httpWorker    = nil
+_httpCallbacks = {}
+_httpNextId    = 0
+_httpPollerOn  = false
+
+function _ensureEffilHttpWorker()
+    if _httpWorker ~= nil then return (_httpInChan ~= nil) end
     local ok_effil, effil = pcall(require, 'effil')
-    if ok_effil and effil and effil.thread then
-        local runner = effil.thread(function(u, a)
-            local req = require 'requests'
-            local ok, resp = pcall(req.request, "GET", u, a)
-            if ok and resp then
-                return {
-                    status_code = resp.status_code,
-                    text = resp.text,
-                    headers = resp.headers,
-                    url = resp.url
-                }
+    if not (ok_effil and effil and effil.thread and effil.channel) then
+        _httpWorker = false
+        return false
+    end
+    _httpInChan  = effil.channel()
+    _httpOutChan = effil.channel()
+    local runner = effil.thread(function(inCh, outCh)
+        local ok_req, req = pcall(require, 'requests')
+        while true do
+            local id, method, url, timeoutSec, body, ct, allowRedir = inCh:pop()
+            if not id then break end
+            if not ok_req or not req then
+                outCh:push(id, false, 0, "", "requests not available")
             else
-                return nil, tostring(resp)
+                local reqArgs = { timeout = timeoutSec or 12 }
+                if body and body ~= "" then reqArgs.data = body end
+                if ct and ct ~= "" then reqArgs.headers = { ["Content-Type"] = ct } end
+                if allowRedir ~= nil then reqArgs.allow_redirects = allowRedir end
+                local ok, resp = pcall(req.request, method, url, reqArgs)
+                if ok and resp then
+                    outCh:push(id, true, tonumber(resp.status_code) or 0, tostring(resp.text or ""), "")
+                else
+                    outCh:push(id, false, 0, "", tostring(resp))
+                end
             end
-        end)
-        local thread = runner(url, args)
+        end
+    end)
+    _httpWorker = runner(_httpInChan, _httpOutChan)
+    if not _httpPollerOn then
+        _httpPollerOn = true
         lua_thread.create(function()
-            while thread:status() == 'running' do
-                wait(0)
-            end
-            local ok, result, err = pcall(thread.get, thread)
-            if ok and result then
-                if onSuccess then onSuccess(result) end
-            else
-                if onError then onError(err or result) end
+            while true do
+                wait(50)
+                while _httpOutChan and _httpOutChan:size() > 0 do
+                    local id, ok, code, txt, err = _httpOutChan:pop(0)
+                    if id then
+                        local cb = _httpCallbacks[id]
+                        _httpCallbacks[id] = nil
+                        if cb then
+                            if ok then
+                                if cb.onSuccess then cb.onSuccess({ status_code = code, text = txt }) end
+                            else
+                                if cb.onError then cb.onError(err) end
+                            end
+                        end
+                    end
+                end
             end
         end)
+    end
+    return true
+end
+
+function _enqueueHttp(method, url, args, onSuccess, onError)
+    args = args or {}
+    if _ensureEffilHttpWorker() then
+        _httpNextId = _httpNextId + 1
+        local id = _httpNextId
+        _httpCallbacks[id] = { onSuccess = onSuccess, onError = onError }
+        local ct = (type(args.headers) == "table" and args.headers["Content-Type"]) or ""
+        local body = args.data or ""
+        local tout = tonumber(args.timeout) or 12
+        _httpInChan:push(id, method, url, tout, body, ct, args.allow_redirects)
         return
     end
     local asyncHttpAvailable, asyncHttp = pcall(require, 'asyncHttpRequest')
     if asyncHttpAvailable and asyncHttp and asyncHttp.request then
-        asyncHttp.request("GET", url, args, function(response)
+        asyncHttp.request(method, url, args, function(response)
             if onSuccess then onSuccess(response) end
         end, function(err)
             if onError then onError(err) end
         end)
     else
         lua_thread.create(function()
-            local ok, response = pcall(requests.get, url, args)
+            local ok, response = pcall(requests.request, method, url, args)
             if ok and response then
                 if onSuccess then onSuccess(response) end
             else
@@ -93,6 +136,14 @@ function performHttpGet(url, args, onSuccess, onError)
             end
         end)
     end
+end
+
+function performHttpGet(url, args, onSuccess, onError)
+    _enqueueHttp("GET", url, args or { timeout = 12 }, onSuccess, onError)
+end
+
+function performHttpPost(url, args, onSuccess, onError)
+    _enqueueHttp("POST", url, args or { timeout = 10 }, onSuccess, onError)
 end
 
 local function loadAccessList(sectionKey)
@@ -149,7 +200,7 @@ local function hasAccess(sectionKey)
     return false
 end
 
-SCRIPT_VERSION = "3.4"
+SCRIPT_VERSION = "3.5"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 
 local function parseVersion(v)
@@ -223,8 +274,15 @@ local function checkForUpdates()
                 if looksValid then
                     local targetPath = thisScript().path
                     os.remove(targetPath)
-                    os.rename(tempPath, targetPath)
-                    sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Скрипт успешно обновлён, перезайдите в игру чтобы применить изменения.', -1)
+                    local okRen = os.rename(tempPath, targetPath)
+                    if okRen then
+                        sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Скрипт обновлён до версии ' .. remoteVersion .. '! Перезагрузка...', -1)
+                        wait(300)
+                        thisScript():reload()
+                    else
+                        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Не удалось заменить файл скрипта при обновлении.', -1)
+                        os.remove(tempPath)
+                    end
                 else
                     sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Скачанный файл выглядит битым, обновление отменено — рабочий скрипт не тронут.', -1)
                     os.remove(tempPath)
@@ -2306,7 +2364,7 @@ end
 
 
 -- ============================================================
---  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.4)
+--  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.5)
 -- ============================================================
 AD_TASKS_RAW_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json"
 AD_TASKS_API_URL = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json"
@@ -2528,28 +2586,12 @@ function logAdControl(status, cityCode, textCp1251, taskObj)
         date_msk = dateStr,
     })
 
-    local ok_effil, effil = pcall(require, 'effil')
-    if ok_effil and effil and effil.thread then
-        local runner = effil.thread(function(u, body)
-            local req = require 'requests'
-            pcall(req.post, u, {
-                headers = { ["Content-Type"] = "application/json" },
-                data = body,
-                allow_redirects = false,
-                timeout = 10
-            })
-        end)
-        runner(url, payload)
-    else
-        lua_thread.create(function()
-            pcall(requests.post, url, {
-                headers = { ["Content-Type"] = "application/json" },
-                data = payload,
-                allow_redirects = false,
-                timeout = 10
-            })
-        end)
-    end
+    performHttpPost(url, {
+        headers = { ["Content-Type"] = "application/json" },
+        data = payload,
+        allow_redirects = false,
+        timeout = 10
+    })
 end
 
 function fetchAdControlSummary()
@@ -2890,10 +2932,13 @@ function onTaskAdAlreadyInQueue()
     ad_pending = false
     ad_pending_deadline = 0
     ad_awaiting_next_city = false
-    sampSendChat("/cancel ad")
     ad_task_runner.state = "cancelling"
     ad_task_runner.next_action_at = os.time() + 2
     ad_task_runner.last_status_msg = u8"Сброс старой очереди (/cancel ad)..."
+    lua_thread.create(function()
+        wait(50)
+        sampSendChat("/cancel ad")
+    end)
 end
 
 function tickAdTaskRunner()
@@ -2995,11 +3040,11 @@ function drawAdTaskModal(t)
     if #ad_task_variants == 0 then
         ad_task_variants = { { buf = imgui.ImBuffer("", AD_TEXT_BUFFER_SIZE), weight = imgui.ImInt(50) } }
     end
-    local varListH = math.min(180, math.max(44, #ad_task_variants * 30 + 14))
-    imgui.SetNextWindowSize(imgui.ImVec2(760, 370 + varListH), imgui.Cond.Always)
+    local varListH = math.min(182, math.max(46, #ad_task_variants * 32 + 16))
+    imgui.SetNextWindowSize(imgui.ImVec2(780, 386 + varListH), imgui.Cond.Always)
     if imgui.BeginPopupModal(u8"##ad_task_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
-        local hdr = ad_task_edit_id and u8"Редактирование задачи" or u8"Новая задача для рекламщиков"
-        imgui.TextColored(t.accent, fa.ICON_TASKS .. " " .. hdr)
+        local hdr = ad_task_edit_id and u8"РЕДАКТИРОВАНИЕ ЗАДАЧИ" or u8"НОВАЯ ЗАДАЧА ДЛЯ РЕКЛАМЩИКОВ"
+        imgui.TextColored(t.accent, fa.ICON_TASKS .. "  " .. hdr)
         imgui.SameLine(imgui.GetWindowWidth() - 36)
         if imgui.Button(fa.ICON_TIMES .. "##close_task_modal", imgui.ImVec2(24, 24)) then
             ad_task_modal_open = false
@@ -3007,20 +3052,35 @@ function drawAdTaskModal(t)
         end
         imgui.Separator(); imgui.Spacing()
 
-        imgui.Text(u8"Название задачи:")
-        imgui.PushItemWidth(-1)
-        imgui.InputText("##task_title", ad_task_title_buf)
-        imgui.PopItemWidth()
+        -- Блок 1: Название и комментарий в 2 колонки
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
+        imgui.BeginChild("##tm_basic", imgui.ImVec2(-1, 66), true)
+            imgui.TextColored(t.textDim, u8"Название задачи:")
+            imgui.SameLine(372)
+            imgui.TextColored(t.textDim, u8"Комментарий / оплата (до 100 симв.):")
+            imgui.PushItemWidth(352)
+            imgui.InputText("##task_title", ad_task_title_buf)
+            imgui.PopItemWidth()
+            imgui.SameLine(372)
+            imgui.PushItemWidth(-1)
+            imgui.InputText("##task_comment", ad_task_comment_buf)
+            imgui.PopItemWidth()
+        imgui.EndChild()
+        imgui.PopStyleColor()
         imgui.Spacing()
 
-        imgui.Text(u8"1. Варианты объявлений и шанс выпадения (вес 1-100):")
-        imgui.SameLine(imgui.GetWindowWidth() - 165)
-        if imgui.SmallButton(fa.ICON_PLUS .. u8" Добавить вариант##add_tvar") then
+        -- Блок 2: Варианты объявлений и шансы
+        imgui.TextColored(t.accent, fa.ICON_BULLHORN .. u8" ВАРИАНТЫ ОБЪЯВЛЕНИЙ И ШАНСЫ (ВЕС 1-100)")
+        imgui.SameLine(imgui.GetWindowWidth() - 172)
+        imgui.PushStyleColor(imgui.Col.Button, t.accent)
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+        if imgui.Button(fa.ICON_PLUS .. u8" Добавить вариант##add_tvar", imgui.ImVec2(156, 22)) then
             ad_task_variants[#ad_task_variants + 1] = {
                 buf    = imgui.ImBuffer("", AD_TEXT_BUFFER_SIZE),
                 weight = imgui.ImInt(50)
             }
         end
+        imgui.PopStyleColor(2)
 
         local totalW = 0
         for _, vr in ipairs(ad_task_variants) do
@@ -3028,30 +3088,36 @@ function drawAdTaskModal(t)
         end
         if totalW < 1 then totalW = 1 end
 
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
         imgui.BeginChild("##task_variants_list", imgui.ImVec2(-1, varListH), true)
         local delVarIdx = nil
         for vi, vr in ipairs(ad_task_variants) do
             imgui.PushID("tvar_" .. vi)
             local cpLen = #safeU8Decode(vr.buf.v)
             local pct = math.floor(((math.max(1, vr.weight.v) / totalW) * 100) + 0.5)
-            imgui.PushItemWidth(465)
+            imgui.TextColored(t.accent, string.format("#%d", vi))
+            imgui.SameLine(0, 8)
+            imgui.PushItemWidth(515)
             imgui.InputText("##vt", vr.buf)
             imgui.PopItemWidth()
-            imgui.SameLine(0, 6)
-            imgui.TextColored((cpLen > AD_TEXT_MAX) and imgui.ImVec4(1.0, 0.35, 0.35, 1.0) or t.textDim,
-                string.format("%d/%d", cpLen, AD_TEXT_MAX))
             imgui.SameLine(0, 8)
-            imgui.PushItemWidth(68)
-            imgui.InputInt("##vw", vr.weight, 5, 10)
+            imgui.TextColored((cpLen > AD_TEXT_MAX) and imgui.ImVec4(1.0, 0.35, 0.35, 1.0) or t.textDim,
+                string.format("%3d/%d", cpLen, AD_TEXT_MAX))
+            imgui.SameLine(0, 10)
+            imgui.PushItemWidth(42)
+            imgui.InputInt("##vw", vr.weight, 0, 0)
             imgui.PopItemWidth()
             if vr.weight.v < 1 then vr.weight.v = 1 elseif vr.weight.v > 100 then vr.weight.v = 100 end
             imgui.SameLine(0, 6)
-            imgui.TextColored(t.accent, string.format("~%d%%", pct))
+            imgui.TextColored(imgui.ImVec4(0.35, 0.90, 0.55, 1.0), string.format("~%d%%", pct))
             if #ad_task_variants > 1 then
-                imgui.SameLine(0, 6)
-                if imgui.SmallButton(fa.ICON_TIMES .. "##vdel") then
+                imgui.SameLine(0, 8)
+                imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.55, 0.18, 0.20, 0.75))
+                imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.78, 0.24, 0.26, 0.95))
+                if imgui.Button(fa.ICON_TIMES .. "##vdel", imgui.ImVec2(22, 22)) then
                     delVarIdx = vi
                 end
+                imgui.PopStyleColor(2)
             end
             imgui.PopID()
         end
@@ -3059,54 +3125,119 @@ function drawAdTaskModal(t)
             table.remove(ad_task_variants, delVarIdx)
         end
         imgui.EndChild()
+        imgui.PopStyleColor()
         imgui.Spacing()
 
-        imgui.Text(u8"2. Время публикации (МСК):")
-        imgui.PushItemWidth(45)
-        imgui.InputInt("##tf_h", ad_task_from_h, 0, 0); imgui.SameLine(); imgui.Text(":"); imgui.SameLine()
-        imgui.InputInt("##tf_m", ad_task_from_m, 0, 0); imgui.SameLine(); imgui.Text(" — "); imgui.SameLine()
-        imgui.InputInt("##tt_h", ad_task_to_h, 0, 0); imgui.SameLine(); imgui.Text(":"); imgui.SameLine()
-        imgui.InputInt("##tt_m", ad_task_to_m, 0, 0)
-        imgui.PopItemWidth()
-        ad_task_from_h.v = math.max(0, math.min(23, ad_task_from_h.v))
-        ad_task_from_m.v = math.max(0, math.min(59, ad_task_from_m.v))
-        ad_task_to_h.v   = math.max(0, math.min(23, ad_task_to_h.v))
-        ad_task_to_m.v   = math.max(0, math.min(59, ad_task_to_m.v))
-        imgui.Spacing()
+        -- Блок 3: 2 карточки рядом (Расписание/Тайминги + Города/Статус)
+        local leftCardW, rightCardW, cardH = 445, 305, 134
+        imgui.BeginGroup()
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
+        imgui.BeginChild("##tm_sched", imgui.ImVec2(leftCardW, cardH), true)
+            imgui.TextColored(t.accent, fa.ICON_CLOCK_O .. u8" РАСПИСАНИЕ И ТАЙМИНГИ")
+            imgui.Separator(); imgui.Spacing()
 
-        imgui.Text(u8"3. Интервал публикации (раз в N минут) и таймаут /cancel ad:")
-        imgui.PushItemWidth(90)
-        imgui.InputInt(u8"мин##t_intm", ad_task_interval_min, 1, 5)
-        imgui.PopItemWidth()
-        imgui.SameLine(0, 10)
-        for _, pMin in ipairs({ 1, 3, 5, 10 }) do
-            if imgui.SmallButton(string.format(u8"%dм##t_p_%d", pMin, pMin)) then
-                ad_task_interval_min.v = pMin
+            imgui.AlignTextToFramePadding()
+            imgui.TextColored(t.textDim, u8"Окно (МСК):")
+            imgui.SameLine(105)
+            imgui.PushItemWidth(38)
+            imgui.InputInt("##tf_h", ad_task_from_h, 0, 0); imgui.SameLine(0, 3); imgui.Text(":"); imgui.SameLine(0, 3)
+            imgui.InputInt("##tf_m", ad_task_from_m, 0, 0); imgui.SameLine(0, 6); imgui.Text("—"); imgui.SameLine(0, 6)
+            imgui.InputInt("##tt_h", ad_task_to_h, 0, 0); imgui.SameLine(0, 3); imgui.Text(":"); imgui.SameLine(0, 3)
+            imgui.InputInt("##tt_m", ad_task_to_m, 0, 0)
+            imgui.PopItemWidth()
+            imgui.SameLine(0, 10)
+            if imgui.Button(u8"24/7##t_247", imgui.ImVec2(48, 22)) then
+                ad_task_from_h.v = 0; ad_task_from_m.v = 0
+                ad_task_to_h.v   = 23; ad_task_to_m.v   = 59
             end
-            imgui.SameLine(0, 4)
-        end
-        imgui.NewLine()
-        imgui.PushItemWidth(90)
-        imgui.InputInt(u8"сек до /cancel ad (если не вышло)##t_canc", ad_task_cancel_sec, 5, 10)
-        imgui.PopItemWidth()
-        if ad_task_interval_min.v < 1 then ad_task_interval_min.v = 1 end
-        if ad_task_cancel_sec.v < 10 then ad_task_cancel_sec.v = 10 end
-        imgui.Spacing()
+            ad_task_from_h.v = math.max(0, math.min(23, ad_task_from_h.v))
+            ad_task_from_m.v = math.max(0, math.min(59, ad_task_from_m.v))
+            ad_task_to_h.v   = math.max(0, math.min(23, ad_task_to_h.v))
+            ad_task_to_m.v   = math.max(0, math.min(59, ad_task_to_m.v))
 
-        imgui.Text(u8"4. Города публикации (фиксируются куратором):")
-        imgui.Checkbox("LS##t_ls", ad_task_city_ls); imgui.SameLine(0, 14)
-        imgui.Checkbox("SF##t_sf", ad_task_city_sf); imgui.SameLine(0, 14)
-        imgui.Checkbox("LV##t_lv", ad_task_city_lv); imgui.SameLine(0, 24)
-        imgui.Checkbox(u8"Активна##t_en", ad_task_enabled)
-        imgui.Spacing()
+            imgui.AlignTextToFramePadding()
+            imgui.TextColored(t.textDim, u8"Интервал:")
+            imgui.SameLine(105)
+            imgui.PushItemWidth(46)
+            imgui.InputInt("##t_intm", ad_task_interval_min, 0, 0)
+            imgui.PopItemWidth()
+            imgui.SameLine(0, 5); imgui.TextColored(t.textDim, u8"мин"); imgui.SameLine(0, 10)
+            for _, pMin in ipairs({ 1, 3, 5, 10 }) do
+                local act = (ad_task_interval_min.v == pMin)
+                if act then imgui.PushStyleColor(imgui.Col.Button, t.accent) end
+                if imgui.Button(string.format(u8"%dм##t_p_%d", pMin, pMin), imgui.ImVec2(36, 22)) then
+                    ad_task_interval_min.v = pMin
+                end
+                if act then imgui.PopStyleColor() end
+                imgui.SameLine(0, 4)
+            end
+            imgui.NewLine()
 
-        imgui.Text(u8"5. Комментарий к задаче (до 100 симв., например оплата):")
-        imgui.PushItemWidth(-1)
-        imgui.InputText("##task_comment", ad_task_comment_buf)
-        imgui.PopItemWidth()
+            imgui.AlignTextToFramePadding()
+            imgui.TextColored(t.textDim, u8"/cancel ad:")
+            imgui.SameLine(105)
+            imgui.PushItemWidth(46)
+            imgui.InputInt("##t_canc", ad_task_cancel_sec, 0, 0)
+            imgui.PopItemWidth()
+            imgui.SameLine(0, 5); imgui.TextColored(t.textDim, u8"сек"); imgui.SameLine(0, 10)
+            for _, pSec in ipairs({ 30, 45, 60, 90 }) do
+                local act = (ad_task_cancel_sec.v == pSec)
+                if act then imgui.PushStyleColor(imgui.Col.Button, t.accent) end
+                if imgui.Button(string.format(u8"%dс##t_c_%d", pSec, pSec), imgui.ImVec2(36, 22)) then
+                    ad_task_cancel_sec.v = pSec
+                end
+                if act then imgui.PopStyleColor() end
+                imgui.SameLine(0, 4)
+            end
+            if ad_task_interval_min.v < 1 then ad_task_interval_min.v = 1 end
+            if ad_task_cancel_sec.v < 10 then ad_task_cancel_sec.v = 10 end
+        imgui.EndChild()
+        imgui.PopStyleColor()
+        imgui.EndGroup()
+
+        imgui.SameLine(0, 10)
+
+        imgui.BeginGroup()
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
+        imgui.BeginChild("##tm_cities", imgui.ImVec2(rightCardW, cardH), true)
+            imgui.TextColored(t.accent, fa.ICON_MAP_MARKER .. u8" ГОРОДА И СТАТУС")
+            imgui.Separator(); imgui.Spacing()
+
+            local function drawCityToggle(lbl, boolVal)
+                local on = boolVal.v
+                if on then
+                    imgui.PushStyleColor(imgui.Col.Button, t.accent)
+                    imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+                else
+                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.85))
+                end
+                if imgui.Button(lbl, imgui.ImVec2(88, 30)) then
+                    boolVal.v = not boolVal.v
+                end
+                imgui.PopStyleColor(on and 2 or 1)
+            end
+            drawCityToggle("LS##t_ls", ad_task_city_ls); imgui.SameLine(0, 8)
+            drawCityToggle("SF##t_sf", ad_task_city_sf); imgui.SameLine(0, 8)
+            drawCityToggle("LV##t_lv", ad_task_city_lv)
+
+            imgui.Spacing(); imgui.Spacing()
+            local en = ad_task_enabled.v
+            imgui.PushStyleColor(imgui.Col.Button, en and imgui.ImVec4(0.20, 0.58, 0.36, 0.90) or imgui.ImVec4(0.32, 0.34, 0.40, 0.80))
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, en and imgui.ImVec4(0.26, 0.70, 0.44, 1.0) or imgui.ImVec4(0.42, 0.44, 0.50, 0.95))
+            if imgui.Button((en and fa.ICON_CHECK_CIRCLE .. u8" Статус: Задача активна" or fa.ICON_PAUSE .. u8" Статус: На паузе") .. "##t_en_btn", imgui.ImVec2(-1, 30)) then
+                ad_task_enabled.v = not ad_task_enabled.v
+            end
+            imgui.PopStyleColor(2)
+        imgui.EndChild()
+        imgui.PopStyleColor()
+        imgui.EndGroup()
 
         imgui.Spacing(); imgui.Separator(); imgui.Spacing()
-        if imgui.Button(fa.ICON_CHECK .. u8" Сохранить и отправить на GitHub##save_task", imgui.ImVec2(270, 30)) then
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.22, 0.62, 0.38, 0.95))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.28, 0.74, 0.46, 1.0))
+        local saveClicked = imgui.Button(fa.ICON_CHECK .. u8" Сохранить и отправить на GitHub##save_task", imgui.ImVec2(270, 32))
+        imgui.PopStyleColor(2)
+        if saveClicked then
             local title = ad_task_title_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
             local comment = ad_task_comment_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
             local texts = {}
@@ -3466,11 +3597,14 @@ function canManageHrAccess()
 end
 
 -- ---------- Вкладка "Задачи" ----------
+ad_tasks_filter_cat = ad_tasks_filter_cat or "actual" -- "actual" | "upcoming" | "all" | "disabled"
+
 function drawHRTasksTab(t)
-    local isMgr = hasGithubToken()
+    local isMgr = canManageHrAccess()
+    local tasks = ad_tasks_data.tasks or {}
 
     -- Верхняя панель
-    imgui.TextColored(t.accent, fa.ICON_TASKS .. u8" Задачи для рекламщиков")
+    imgui.TextColored(t.accent, fa.ICON_TASKS .. u8" ЗАДАЧИ ДЛЯ РЕКЛАМЩИКОВ")
     imgui.SameLine(imgui.GetWindowWidth() - (isMgr and 290 or 140))
     if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##refresh_tasks", imgui.ImVec2(115, 26)) then
         fetchAdTasks(true)
@@ -3485,19 +3619,27 @@ function drawHRTasksTab(t)
     end
     imgui.Spacing()
 
-    -- Плашка текущего статуса выполнения
+    -- Плашка текущего статуса выполнения (если запущена задача)
     if ad_task_runner.active then
         local activeTask = findTaskById(ad_task_runner.task_id)
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(0.10, 0.24, 0.16, 0.65))
-        imgui.BeginChild("ActiveTaskBanner", imgui.ImVec2(-1, 70), true)
-            imgui.TextColored(imgui.ImVec4(0.35, 0.95, 0.55, 1.0), fa.ICON_PLAY_CIRCLE .. u8" Активна: " .. (activeTask and activeTask.title or u8"Задача"))
-            imgui.SameLine(imgui.GetWindowWidth() - 140)
+        imgui.BeginChild("ActiveTaskBanner", imgui.ImVec2(-1, 68), true)
+            local bdl = imgui.GetWindowDrawList()
+            local bp = imgui.GetCursorScreenPos()
+            bdl:AddRectFilled(imgui.ImVec2(bp.x - 8, bp.y - 6), imgui.ImVec2(bp.x - 4, bp.y + 56),
+                imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.35, 0.95, 0.55, 1.0)), 2.0)
+
+            imgui.TextColored(imgui.ImVec4(0.35, 0.95, 0.55, 1.0), fa.ICON_PLAY_CIRCLE .. u8" В работе: " .. (activeTask and activeTask.title or u8"Задача"))
+            imgui.SameLine(imgui.GetWindowWidth() - 135)
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.68, 0.20, 0.22, 0.90))
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.85, 0.26, 0.28, 1.0))
             if imgui.Button(fa.ICON_STOP .. u8" Остановить##stop_task_btn", imgui.ImVec2(115, 24)) then
                 stopAdTask("Выполнение задачи остановлено.")
             end
+            imgui.PopStyleColor(2)
             imgui.Text(u8"Статус: " .. (ad_task_runner.last_status_msg or u8"—"))
             imgui.TextColored(t.textDim, string.format(
-                u8"Сессия: отправлено %d | прошло %d | /cancel ad: %d | отклонено: %d",
+                u8"Сессия: отправлено %d  |  прошло %d  |  /cancel ad: %d  |  отклонено: %d",
                 ad_task_runner.session_sent, ad_task_runner.session_published,
                 ad_task_runner.session_cancelled, ad_task_runner.session_rejected
             ))
@@ -3506,93 +3648,254 @@ function drawHRTasksTab(t)
         imgui.Spacing()
     end
 
-    local tasks = ad_tasks_data.tasks or {}
-    if #tasks == 0 then
-        imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
-        imgui.BeginChild("NoTasksCard", imgui.ImVec2(-1, 60), true)
-            imgui.SetCursorPos(imgui.ImVec2(16, 20))
+    -- Подсчёт категорий
+    local cntAll, cntActual, cntUpcoming, cntDisabled = #tasks, 0, 0, 0
+    for _, tsk in ipairs(tasks) do
+        local en = (tsk.enabled ~= false)
+        if not en then
+            cntDisabled = cntDisabled + 1
+        elseif isTimeInTaskWindow(tsk) then
+            cntActual = cntActual + 1
+        else
+            cntUpcoming = cntUpcoming + 1
+        end
+    end
+
+    local avail = imgui.GetContentRegionAvail()
+    local leftW = 215
+    local gap = 10
+    local rightW = math.max(300, avail.x - leftW - gap)
+    local paneH = math.max(200, avail.y)
+
+    -- ============================================================
+    --  ЛЕВАЯ ПАНЕЛЬ: КАТЕГОРИИ И СВОДКА
+    -- ============================================================
+    imgui.BeginGroup()
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.55))
+    imgui.BeginChild("TasksCategoriesPane", imgui.ImVec2(leftW, paneH), true)
+        imgui.TextColored(t.accent, fa.ICON_LIST .. u8" КАТЕГОРИИ")
+        imgui.Separator(); imgui.Spacing()
+
+        local cats = {
+            { key = "actual",   label = u8"Актуальные",      icon = fa.ICON_CHECK_CIRCLE, count = cntActual,   col = imgui.ImVec4(0.35, 0.90, 0.55, 1.0) },
+            { key = "upcoming", label = u8"По расписанию",   icon = fa.ICON_CLOCK_O,      count = cntUpcoming, col = imgui.ImVec4(1.00, 0.76, 0.30, 1.0) },
+            { key = "all",      label = u8"Все задачи",      icon = fa.ICON_TASKS,        count = cntAll,      col = t.accent },
+            { key = "disabled", label = u8"Выключенные",     icon = fa.ICON_PAUSE,        count = cntDisabled, col = t.textDim },
+        }
+
+        local cdl = imgui.GetWindowDrawList()
+        local btnW = leftW - 18
+        for _, c in ipairs(cats) do
+            local isSel = (ad_tasks_filter_cat == c.key)
+            local cp = imgui.GetCursorScreenPos()
+            if imgui.InvisibleButton("##tcat_" .. c.key, imgui.ImVec2(btnW, 34)) then
+                ad_tasks_filter_cat = c.key
+            end
+            local hov = imgui.IsItemHovered()
+            local bgCol = isSel and imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.24)
+                or (hov and imgui.ImVec4(1, 1, 1, 0.06) or imgui.ImVec4(0, 0, 0, 0.16))
+            cdl:AddRectFilled(cp, imgui.ImVec2(cp.x + btnW, cp.y + 34), imgui.ColorConvertFloat4ToU32(bgCol), 6.0)
+            if isSel then
+                cdl:AddRectFilled(cp, imgui.ImVec2(cp.x + 3.5, cp.y + 34), imgui.ColorConvertFloat4ToU32(c.col), 2.0)
+            end
+            cdl:AddText(imgui.ImVec2(cp.x + 12, cp.y + 10), imgui.ColorConvertFloat4ToU32(isSel and c.col or t.textDim), c.icon)
+            cdl:AddText(imgui.ImVec2(cp.x + 32, cp.y + 10), imgui.ColorConvertFloat4ToU32(isSel and t.text or t.textDim), c.label)
+
+            local cntStr = tostring(c.count)
+            local cntSz = imgui.CalcTextSize(cntStr)
+            local pillW = math.max(22, cntSz.x + 12)
+            local px1 = cp.x + btnW - pillW - 8
+            local py1 = cp.y + 8
+            cdl:AddRectFilled(imgui.ImVec2(px1, py1), imgui.ImVec2(px1 + pillW, py1 + 18),
+                imgui.ColorConvertFloat4ToU32(imgui.ImVec4(c.col.x, c.col.y, c.col.z, isSel and 0.28 or 0.14)), 9.0)
+            cdl:AddText(imgui.ImVec2(px1 + (pillW - cntSz.x) * 0.5, py1 + 2),
+                imgui.ColorConvertFloat4ToU32(c.col), cntStr)
+
+            imgui.Dummy(imgui.ImVec2(1, 3))
+        end
+
+        imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+        imgui.TextColored(t.textDim, fa.ICON_INFO_CIRCLE .. u8" Подсказка:")
+        imgui.PushTextWrapPos(leftW - 14)
+        imgui.TextColored(t.textDim, u8"«Актуальные» — задачи, которые можно запускать прямо сейчас по времени МСК.")
+        imgui.PopTextWrapPos()
+    imgui.EndChild()
+    imgui.PopStyleColor()
+    imgui.EndGroup()
+
+    imgui.SameLine(0, gap)
+
+    -- ============================================================
+    --  ПРАВАЯ ПАНЕЛЬ: СПИСОК ЗАДАЧ
+    -- ============================================================
+    imgui.BeginGroup()
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.40))
+    imgui.BeginChild("TasksListPane", imgui.ImVec2(rightW, paneH), true)
+
+        local filteredIndices = {}
+        for i, task in ipairs(tasks) do
+            local en = (task.enabled ~= false)
+            local inWin = isTimeInTaskWindow(task)
+            local pass = false
+            if ad_tasks_filter_cat == "all" then
+                pass = true
+            elseif ad_tasks_filter_cat == "actual" then
+                pass = en and inWin
+            elseif ad_tasks_filter_cat == "upcoming" then
+                pass = en and not inWin
+            elseif ad_tasks_filter_cat == "disabled" then
+                pass = not en
+            end
+            if pass then
+                filteredIndices[#filteredIndices + 1] = i
+            end
+        end
+
+        if #tasks == 0 then
+            imgui.SetCursorPos(imgui.ImVec2(18, 24))
             imgui.TextColored(t.textDim, fa.ICON_INFO_CIRCLE .. u8"  Список задач от куратора пока пуст.")
-        imgui.EndChild()
-        imgui.PopStyleColor()
-        return
-    end
-
-    local deleteTaskIdx = nil
-    for i, task in ipairs(tasks) do
-        local isThisActive = ad_task_runner.active and ad_task_runner.task_id == task.id
-        local isEnabled = (task.enabled ~= false)
-        imgui.PushID("task_card_" .. i)
-        imgui.PushStyleColor(imgui.Col.ChildWindowBg, isThisActive and imgui.ImVec4(t.button.x, t.button.y, t.button.z, 0.35) or imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.60))
-        local hasComment = (task.comment and task.comment ~= "")
-        imgui.BeginChild("TaskCard_" .. i, imgui.ImVec2(-1, hasComment and 98 or 80), true)
-            local badge = isEnabled and u8"[Активна]" or u8"[Выключена]"
-            local badgeCol = isEnabled and imgui.ImVec4(0.35, 0.90, 0.55, 1.0) or t.textDim
-            imgui.TextColored(badgeCol, badge)
-            imgui.SameLine()
-            imgui.TextColored(t.text, tostring(task.title or u8"Без названия"))
-
-            -- Кнопки справа
-            local rightX = imgui.GetWindowWidth() - (isMgr and 255 or 135)
-            imgui.SameLine(rightX)
-            if isThisActive then
-                if imgui.Button(fa.ICON_STOP .. u8" Стоп##stop_" .. i, imgui.ImVec2(115, 24)) then
-                    stopAdTask("Задача остановлена.")
+        elseif #filteredIndices == 0 then
+            imgui.SetCursorPos(imgui.ImVec2(18, 24))
+            imgui.TextColored(t.textDim, fa.ICON_INFO_CIRCLE .. u8"  В этой категории сейчас нет задач.")
+            if ad_tasks_filter_cat ~= "all" and cntAll > 0 then
+                imgui.SetCursorPos(imgui.ImVec2(18, 52))
+                if imgui.Button(u8"Показать все задачи (" .. cntAll .. ")##show_all_tasks", imgui.ImVec2(210, 26)) then
+                    ad_tasks_filter_cat = "all"
                 end
-            else
-                if isEnabled then
-                    if imgui.Button(fa.ICON_PLAY .. u8" Включить##start_" .. i, imgui.ImVec2(115, 24)) then
-                        startAdTask(task)
+            end
+        else
+            local deleteTaskIdx = nil
+            local cardW = rightW - 22
+            for _, i in ipairs(filteredIndices) do
+                local task = tasks[i]
+                local isThisActive = ad_task_runner.active and ad_task_runner.task_id == task.id
+                local isEnabled = (task.enabled ~= false)
+                local inWin = isTimeInTaskWindow(task)
+                local hasComment = (task.comment and task.comment ~= "")
+                local varCount = (task.texts and #task.texts) or 0
+
+                local stripeCol = t.textDim
+                local badge = fa.ICON_PAUSE .. u8" Выключена"
+                if isThisActive then
+                    stripeCol = imgui.ImVec4(0.35, 0.95, 0.55, 1.0)
+                    badge = fa.ICON_PLAY_CIRCLE .. u8" В работе"
+                elseif isEnabled and inWin then
+                    stripeCol = imgui.ImVec4(0.35, 0.90, 0.55, 1.0)
+                    badge = fa.ICON_CHECK_CIRCLE .. u8" Актуально"
+                elseif isEnabled then
+                    stripeCol = imgui.ImVec4(1.00, 0.76, 0.30, 1.0)
+                    badge = fa.ICON_CLOCK_O .. u8" По расписанию"
+                end
+
+                imgui.PushID("task_card_" .. i)
+                imgui.PushStyleColor(imgui.Col.ChildWindowBg,
+                    isThisActive and imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.18)
+                    or imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.55))
+                local cardH = hasComment and 116 or 96
+                imgui.BeginChild("TaskCard_" .. i, imgui.ImVec2(cardW, cardH), true)
+                    local tdl = imgui.GetWindowDrawList()
+                    local tp = imgui.GetCursorScreenPos()
+                    tdl:AddRectFilled(imgui.ImVec2(tp.x - 8, tp.y - 6), imgui.ImVec2(tp.x - 4, tp.y + cardH - 10),
+                        imgui.ColorConvertFloat4ToU32(stripeCol), 2.0)
+
+                    local function drawPill(txt, colVec, bgAlpha)
+                        local p = imgui.GetCursorScreenPos()
+                        local sz = imgui.CalcTextSize(txt)
+                        local pw, ph = sz.x + 14, 20
+                        tdl:AddRectFilled(p, imgui.ImVec2(p.x + pw, p.y + ph),
+                            imgui.ColorConvertFloat4ToU32(imgui.ImVec4(colVec.x, colVec.y, colVec.z, bgAlpha or 0.16)), 5.0)
+                        tdl:AddRect(p, imgui.ImVec2(p.x + pw, p.y + ph),
+                            imgui.ColorConvertFloat4ToU32(imgui.ImVec4(colVec.x, colVec.y, colVec.z, 0.42)), 5.0)
+                        tdl:AddText(imgui.ImVec2(p.x + 7, p.y + 3),
+                            imgui.ColorConvertFloat4ToU32(colVec), txt)
+                        imgui.Dummy(imgui.ImVec2(pw, ph))
                     end
-                else
-                    imgui.TextColored(t.textDim, u8"Отключено")
-                end
+
+                    -- Строка 1: Бейдж статуса + Название + Кнопки справа
+                    drawPill(badge, stripeCol, 0.18)
+                    imgui.SameLine(0, 8)
+                    imgui.AlignTextToFramePadding()
+                    imgui.TextColored(t.text, tostring(task.title or u8"Без названия"))
+
+                    local rightX = cardW - (isMgr and 235 or 125)
+                    imgui.SameLine(rightX)
+                    if isThisActive then
+                        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.68, 0.20, 0.22, 0.90))
+                        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.85, 0.26, 0.28, 1.0))
+                        if imgui.Button(fa.ICON_STOP .. u8" Стоп##stop_" .. i, imgui.ImVec2(105, 24)) then
+                            stopAdTask("Задача остановлена.")
+                        end
+                        imgui.PopStyleColor(2)
+                    else
+                        if isEnabled then
+                            if imgui.Button(fa.ICON_PLAY .. u8" Включить##start_" .. i, imgui.ImVec2(105, 24)) then
+                                startAdTask(task)
+                            end
+                        else
+                            imgui.TextColored(t.textDim, u8"Отключено")
+                        end
+                    end
+
+                    if isMgr then
+                        imgui.SameLine(0, 4)
+                        if imgui.Button(fa.ICON_PENCIL .. "##edit_" .. i, imgui.ImVec2(26, 24)) then
+                            openTaskModal(task)
+                        end
+                        imgui.SameLine(0, 4)
+                        if imgui.Button((isEnabled and fa.ICON_PAUSE or fa.ICON_CHECK) .. "##tog_" .. i, imgui.ImVec2(26, 24)) then
+                            task.enabled = not isEnabled
+                            pushAdTasksToGithub("Статус задачи обновлён!")
+                        end
+                        imgui.SameLine(0, 4)
+                        if imgui.Button(fa.ICON_TRASH .. "##del_" .. i, imgui.ImVec2(26, 24)) then
+                            deleteTaskIdx = i
+                        end
+                    end
+
+                    -- Строка 2: Цветные чипы городов + параметры
+                    local cityColors = {
+                        ls = imgui.ImVec4(0.32, 0.88, 0.52, 1.0),
+                        sf = imgui.ImVec4(0.38, 0.74, 1.00, 1.0),
+                        lv = imgui.ImVec4(0.98, 0.70, 0.28, 1.0),
+                    }
+                    for ci, cCode in ipairs(task.cities or {}) do
+                        local lowC = tostring(cCode):lower()
+                        local cCol = cityColors[lowC] or t.accent
+                        drawPill(tostring(cCode):upper(), cCol, 0.18)
+                        imgui.SameLine(0, 5)
+                    end
+
+                    local dispIntMin = tonumber(task.interval_min) or math.max(1, math.floor((tonumber(task.city_interval_sec) or 60) / 60))
+                    drawPill(fa.ICON_CLOCK_O .. string.format(" %s-%s", tostring(task.time_from or "00:00"), tostring(task.time_to or "23:59")), t.text, 0.08)
+                    imgui.SameLine(0, 5)
+                    drawPill(fa.ICON_REFRESH .. string.format(u8" %d мин", dispIntMin), t.accent, 0.14)
+                    imgui.SameLine(0, 5)
+                    drawPill(fa.ICON_BAN .. string.format(u8" %dс", tonumber(task.cancel_timeout_sec) or 30), imgui.ImVec4(0.95, 0.62, 0.32, 1.0), 0.14)
+                    imgui.SameLine(0, 5)
+                    drawPill(fa.ICON_BULLHORN .. string.format(u8" %d вар.", varCount), imgui.ImVec4(0.76, 0.56, 0.98, 1.0), 0.14)
+
+                    -- Строка 3: Превью текста + комментарий
+                    local previewText = (task.texts and task.texts[1]) or ""
+                    imgui.PushTextWrapPos(cardW - 14)
+                    imgui.TextColored(t.textDim, previewText)
+                    if hasComment then
+                        imgui.TextColored(imgui.ImVec4(0.95, 0.80, 0.35, 1.0), fa.ICON_COMMENT_O .. u8" " .. tostring(task.comment))
+                    end
+                    imgui.PopTextWrapPos()
+                imgui.EndChild()
+                imgui.PopStyleColor()
+                imgui.PopID()
+                imgui.Spacing()
             end
 
-            if isMgr then
-                imgui.SameLine()
-                if imgui.Button(fa.ICON_PENCIL .. "##edit_" .. i, imgui.ImVec2(28, 24)) then
-                    openTaskModal(task)
-                end
-                imgui.SameLine()
-                if imgui.Button((isEnabled and fa.ICON_PAUSE or fa.ICON_CHECK) .. "##tog_" .. i, imgui.ImVec2(28, 24)) then
-                    task.enabled = not isEnabled
-                    pushAdTasksToGithub("Статус задачи обновлён!")
-                end
-                imgui.SameLine()
-                if imgui.Button(fa.ICON_TRASH .. "##del_" .. i, imgui.ImVec2(28, 24)) then
-                    deleteTaskIdx = i
-                end
+            if deleteTaskIdx then
+                table.remove(ad_tasks_data.tasks, deleteTaskIdx)
+                pushAdTasksToGithub("Задача удалена!")
             end
-
-            local dispIntMin = tonumber(task.interval_min) or math.max(1, math.floor((tonumber(task.city_interval_sec) or 60) / 60))
-            imgui.TextColored(t.accent, string.format(
-                u8"Города: %s   |   Время: %s - %s МСК   |   Интервал: %d мин   |   /cancel ad: %dс",
-                formatCitiesLabel(task.cities),
-                tostring(task.time_from or "00:00"), tostring(task.time_to or "23:59"),
-                dispIntMin,
-                tonumber(task.cancel_timeout_sec) or 30
-            ))
-
-            local previewText = (task.texts and task.texts[1]) or ""
-            if task.texts and #task.texts > 1 then
-                previewText = previewText .. string.format(u8"  (+ ещё %d вар.)", #task.texts - 1)
-            end
-            imgui.TextColored(t.textDim, u8"Текст: " .. previewText)
-            if hasComment then
-                imgui.PushTextWrapPos(imgui.GetWindowWidth() - 20)
-                imgui.TextColored(imgui.ImVec4(0.95, 0.80, 0.35, 1.0), fa.ICON_COMMENT_O .. u8" Комментарий: " .. tostring(task.comment))
-                imgui.PopTextWrapPos()
-            end
-        imgui.EndChild()
-        imgui.PopStyleColor()
-        imgui.PopID()
-        imgui.Spacing()
-    end
-
-    if deleteTaskIdx then
-        table.remove(ad_tasks_data.tasks, deleteTaskIdx)
-        pushAdTasksToGithub("Задача удалена!")
-    end
+        end
+    imgui.EndChild()
+    imgui.PopStyleColor()
+    imgui.EndGroup()
 end
 
 -- ---------- Вкладка "Контроль" (для куратора и замов) ----------
@@ -5546,12 +5849,31 @@ local function drawHRAnalyticsTab(t)
     end
     if pushed > 0 then imgui.PopStyleColor(pushed) end
 
+    if isAdManager() or canManageHrAccess() then
+        imgui.SameLine()
+        pushed = 0
+        if analytics_subtab == "control" then
+            imgui.PushStyleColor(imgui.Col.Button, t.accent)
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+            pushed = 2
+        end
+        if imgui.Button(fa.ICON_EYE .. u8" Контроль##analytics_sub_control", imgui.ImVec2(130, 28)) then
+            analytics_subtab = "control"
+            if ad_control_last_fetch == 0 then
+                fetchAdControlSummary()
+            end
+        end
+        if pushed > 0 then imgui.PopStyleColor(pushed) end
+    end
+
     imgui.Spacing(); imgui.Separator(); imgui.Spacing()
 
     if analytics_subtab == "list" then
         drawAnalyticsListTab(t)
     elseif analytics_subtab == "history" then
         drawAnalyticsHistoryTab(t)
+    elseif analytics_subtab == "control" and (isAdManager() or canManageHrAccess()) then
+        drawHRControlTab(t)
     else
         drawAnalyticsChartTab(t)
     end
@@ -5590,10 +5912,6 @@ local function drawHRTab(t)
     drawSubBtn("ads", fa.ICON_BULLHORN .. u8" Реклама##hr_sub_ads", 125)
     imgui.SameLine()
     drawSubBtn("analytics", fa.ICON_PIE_CHART .. u8" Аналитика##hr_sub_analytics", 130)
-    if isAdManager() or canManageHrAccess() then
-        imgui.SameLine()
-        drawSubBtn("control", fa.ICON_EYE .. u8" Контроль##hr_sub_control", 125)
-    end
     if canManageHrAccess() then
         imgui.SameLine()
         drawSubBtn("access", fa.ICON_KEY .. u8" Доступы##hr_sub_access", 125)
@@ -5601,12 +5919,15 @@ local function drawHRTab(t)
 
     imgui.Spacing(); imgui.Separator(); imgui.Spacing()
 
+    if hr_subtab == "control" then
+        hr_subtab = "analytics"
+        analytics_subtab = "control"
+    end
+
     if hr_subtab == "tasks" then
         drawHRTasksTab(t)
     elseif hr_subtab == "ads" then
         drawHRAdsTab(t)
-    elseif hr_subtab == "control" and (isAdManager() or canManageHrAccess()) then
-        drawHRControlTab(t)
     elseif hr_subtab == "access" and canManageHrAccess() then
         drawHRAccessTab(t)
     elseif hr_subtab == "messages" then
@@ -10699,9 +11020,7 @@ function imgui.BeforeDrawFrame()
     if arial_font == nil and not arial_font_failed then
         local font_path = getFolderPath(0x14) .. '\\arial.ttf'
         if doesFileExist(font_path) then
-            local builder = imgui.ImFontAtlasGlyphRangesBuilder()
-            builder:AddRanges(imgui.GetIO().Fonts:GetGlyphRangesCyrillic())
-            local cyrillic_ranges = builder:BuildRanges()
+            local cyrillic_ranges = imgui.GetIO().Fonts:GetGlyphRangesCyrillic()
             arial_font = imgui.GetIO().Fonts:AddFontFromFileTTF(font_path, 20.0, nil, cyrillic_ranges)
             arial_font_small = imgui.GetIO().Fonts:AddFontFromFileTTF(font_path, 15.0, nil, cyrillic_ranges)
         else
@@ -11078,7 +11397,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 3.4")
+        imgui.TextColored(t.textDim, u8 "•  Версия 3.5")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -11449,7 +11768,21 @@ sampev.onServerMessage = function(color, text)
         local cleanMsg = text:gsub("{%x%x%x%x%x%x}", "")
         if ad_task_runner.state == "waiting_publish" then
             local myNickLow = clientName and clientName:lower() or ""
-            if ((cleanMsg:find("Реклама") or cleanMsg:find("реклама")) and myNickLow ~= "" and cleanMsg:lower():find(myNickLow, 1, true))
+            local isAdLine = (cleanMsg:find("[Реклама ", 1, true) ~= nil) or (cleanMsg:find("Реклама") ~= nil) or (cleanMsg:find("реклама") ~= nil)
+            local matchedByNick = isAdLine and myNickLow ~= "" and cleanMsg:lower():find(myNickLow, 1, true)
+            local matchedByText = false
+            if isAdLine and ad_task_runner.current_text_cp and ad_task_runner.current_text_cp ~= "" then
+                local cityTags = { ls = "US", sf = "AF", lv = "RC" }
+                local expectedTag = cityTags[tostring(ad_task_runner.current_city or ""):lower()]
+                local tagOk = (not expectedTag) or (cleanMsg:find("[Реклама " .. expectedTag .. "]", 1, true) ~= nil)
+                if tagOk then
+                    local probe = ad_task_runner.current_text_cp:sub(1, math.min(28, #ad_task_runner.current_text_cp))
+                    if #probe >= 8 and cleanMsg:find(probe, 1, true) then
+                        matchedByText = true
+                    end
+                end
+            end
+            if matchedByNick or matchedByText
                 or cleanMsg:find("Ваше объявление опубликовано")
                 or cleanMsg:find("объявление было опубликовано") then
                 onTaskAdPublished()
