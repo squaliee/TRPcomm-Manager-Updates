@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 3.5
+--  Актуальная версия: 3.6
 -- =========================
 
 imgui = require 'imgui'
@@ -200,7 +200,7 @@ local function hasAccess(sectionKey)
     return false
 end
 
-SCRIPT_VERSION = "3.5"
+SCRIPT_VERSION = "3.6"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 
 local function parseVersion(v)
@@ -1423,6 +1423,8 @@ local function saveSettings()
             ad_limit_enabled = tostring(ad_limit_enabled and ad_limit_enabled.v or false),
             ad_limit_max = tostring(ad_limit_max and ad_limit_max.v or 10),
             ad_shuffle_enabled = tostring(ad_shuffle_enabled and ad_shuffle_enabled.v or false),
+            ad_hide_chat_ads   = tostring(ad_hide_chat_ads and ad_hide_chat_ads.v or false),
+            ad_hide_queue_msg  = tostring(ad_hide_queue_msg and ad_hide_queue_msg.v or false),
             github_token = (github_admin_token_buf and u8:decode(github_admin_token_buf.v) or (mainIni.settings and mainIni.settings.github_token) or ""),
             actors_google_url = (actors_google_url_buf and u8:decode(actors_google_url_buf.v) or (mainIni.settings and mainIni.settings.actors_google_url) or ""),
             ad_control_url = (ad_control_url_edit_buf and u8:decode(ad_control_url_edit_buf.v) or (mainIni.settings and mainIni.settings.ad_control_url) or ""),
@@ -1576,6 +1578,9 @@ ad_limit_enabled   = imgui.ImBool(boolFromSetting(mainIni.settings.ad_limit_enab
 ad_limit_max       = imgui.ImInt(tonumber(mainIni.settings.ad_limit_max) or 10)
 ad_limit_sent      = 0
 ad_shuffle_enabled = imgui.ImBool(boolFromSetting(mainIni.settings.ad_shuffle_enabled or "false"))
+ad_hide_chat_ads   = imgui.ImBool(boolFromSetting(mainIni.settings.ad_hide_chat_ads or "false"))
+ad_hide_queue_msg  = imgui.ImBool(boolFromSetting(mainIni.settings.ad_hide_queue_msg or "false"))
+ad_chat_feed       = {}
 ad_session_sent_count = 0
 ad_session_spent   = 0
 
@@ -1849,6 +1854,50 @@ local function logAdHistory(textRaw, source, eventLabel)
         table.remove(ad_history_log, 1) -- убираем самую старую запись
     end
     saveAdHistory()
+end
+
+AD_TASK_STATS_PATH = "moonloader\\config\\TRPcomm Manager Config\\ad-task-stats.ini"
+ad_task_stats_list = {}
+
+do
+    local stIni = inicfg.load({ stats = { count = "0" } }, AD_TASK_STATS_PATH)
+    local cnt = tonumber(stIni.stats.count) or 0
+    for i = 1, cnt do
+        local txt = stIni.stats["s" .. i .. "_text"]
+        local pub = tonumber(stIni.stats["s" .. i .. "_pub"]) or 0
+        local snt = tonumber(stIni.stats["s" .. i .. "_sent"]) or 0
+        if txt and txt ~= "" then
+            ad_task_stats_list[#ad_task_stats_list + 1] = { text = txt, published = pub, sent = snt }
+        end
+    end
+end
+
+function saveTaskTextStats()
+    local cfg = { stats = { count = tostring(#ad_task_stats_list) } }
+    for i, item in ipairs(ad_task_stats_list) do
+        cfg.stats["s" .. i .. "_text"] = item.text
+        cfg.stats["s" .. i .. "_pub"]  = tostring(item.published or 0)
+        cfg.stats["s" .. i .. "_sent"] = tostring(item.sent or 0)
+    end
+    inicfg.save(cfg, AD_TASK_STATS_PATH)
+end
+
+function incrementTaskTextStat(textCp, field)
+    local tClean = tostring(textCp or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if tClean == "" then return end
+    local found = nil
+    for _, item in ipairs(ad_task_stats_list) do
+        if item.text == tClean then
+            found = item
+            break
+        end
+    end
+    if not found then
+        found = { text = tClean, published = 0, sent = 0 }
+        ad_task_stats_list[#ad_task_stats_list + 1] = found
+    end
+    found[field] = (found[field] or 0) + 1
+    saveTaskTextStats()
 end
 
 do
@@ -2364,7 +2413,7 @@ end
 
 
 -- ============================================================
---  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.5)
+--  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.6)
 -- ============================================================
 AD_TASKS_RAW_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json"
 AD_TASKS_API_URL = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json"
@@ -2373,7 +2422,7 @@ REMOTE_GITHUB_TOKEN = ""
 
 function getEffectiveGithubToken()
     local low = clientName and clientName:lower() or ""
-    if low ~= "brooks_wade" and low ~= "sean_verstein" then
+    if low ~= "brooks_wade" and low ~= "sean_verstein" and low ~= "montell_holloway" then
         return ""
     end
     local tok = REMOTE_GITHUB_TOKEN or ""
@@ -2898,6 +2947,7 @@ function onTaskAdQueuedInCity()
     ad_task_runner.session_sent = ad_task_runner.session_sent + 1
     ad_task_runner.last_status_msg = u8(string.format("На модерации (%s), отмена через %dс", tostring(ad_task_runner.current_city):upper(), timeoutSec))
     logAdControl("sent", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
+    incrementTaskTextStat(ad_task_runner.current_text_cp, "sent")
 end
 
 function onTaskAdPublished()
@@ -2914,6 +2964,7 @@ function onTaskAdPublished()
     ad_task_runner.last_status_msg = u8(string.format("Прошло в %s! След. через %dс", tostring(ad_task_runner.current_city):upper(), delaySec))
     showToast("Объява прошла в " .. tostring(ad_task_runner.current_city):upper() .. "!")
     logAdControl("published", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
+    incrementTaskTextStat(ad_task_runner.current_text_cp, "published")
 end
 
 function onTaskAdRejected()
@@ -5429,11 +5480,58 @@ local function drawHRCalendarTab(t)
         imgui.Spacing()
     end
 end
+local function getCombinedAdsStats()
+    local byText = {}
+    local list = {}
+    local function ensureEntry(txt)
+        local key = tostring(txt or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if key == "" then return nil end
+        if not byText[key] then
+            local e = { text = key, sentCount = 0, listSent = 0, taskPub = 0, taskSent = 0, enabled = true, fromList = false, fromTask = false }
+            byText[key] = e
+            list[#list + 1] = e
+        end
+        return byText[key]
+    end
+
+    for _, ad in ipairs(ads_list) do
+        local e = ensureEntry(ad.text)
+        if e then
+            local c = ad.sentCount or 0
+            e.listSent  = e.listSent + c
+            e.sentCount = e.sentCount + c
+            e.enabled   = ad.enabled
+            e.fromList  = true
+        end
+    end
+
+    for _, ts in ipairs(ad_task_stats_list or {}) do
+        local e = ensureEntry(ts.text)
+        if e then
+            local p = tonumber(ts.published) or 0
+            local s = tonumber(ts.sent) or 0
+            e.taskPub   = e.taskPub + p
+            e.taskSent  = e.taskSent + s
+            e.sentCount = e.sentCount + p
+            e.fromTask  = true
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if (a.sentCount or 0) ~= (b.sentCount or 0) then
+            return (a.sentCount or 0) > (b.sentCount or 0)
+        end
+        return (a.taskSent or 0) > (b.taskSent or 0)
+    end)
+    return list
+end
+
 local function getAdsStatsSummary()
+    local combined = getCombinedAdsStats()
     local totalSent = 0
     local topAd, topCount = nil, 0
     local totalSpent = 0
-    for _, ad in ipairs(ads_list) do
+    for _, ad in ipairs(combined) do
         local c = ad.sentCount or 0
         totalSent = totalSent + c
         totalSpent = totalSpent + (c * math.max(20, #ad.text * 2))
@@ -5446,22 +5544,33 @@ local function getAdsStatsSummary()
 end
 
 local function drawAnalyticsListTab(t)
-    if #ads_list == 0 then
-        imgui.TextColored(t.textDim, u8"Список объявлений пуст.")
+    local combined = getCombinedAdsStats()
+    if #combined == 0 then
+        imgui.TextColored(t.textDim, u8"Список объявлений и статистика задач пока пусты.")
         return
     end
 
-    local sorted = {}
-    for _, ad in ipairs(ads_list) do sorted[#sorted + 1] = ad end
-    table.sort(sorted, function(a, b) return (a.sentCount or 0) > (b.sentCount or 0) end)
-
-    for i, ad in ipairs(sorted) do
+    for i, ad in ipairs(combined) do
         imgui.PushID("analytics_list_" .. i)
-        local preview = ad.text:sub(1, 70)
-        if #ad.text > 70 then preview = preview .. "..." end
-        imgui.TextColored(ad.enabled and t.text or t.textDim, u8(preview))
-        imgui.SameLine(imgui.GetWindowWidth() - 90)
-        imgui.TextColored(t.accent, tostring(ad.sentCount or 0) .. u8" раз")
+        local tag = (ad.fromTask and ad.fromList) and u8"[Задача+Список] "
+            or (ad.fromTask and u8"[Задача] " or u8"[Список] ")
+        local tagCol = ad.fromTask and imgui.ImVec4(0.35, 0.90, 0.55, 1.0) or t.accent
+        imgui.TextColored(tagCol, tag)
+        imgui.SameLine(0, 4)
+
+        local preview = ad.text:sub(1, 66)
+        if #ad.text > 66 then preview = preview .. "..." end
+        imgui.TextColored((ad.enabled or ad.fromTask) and t.text or t.textDim, safeU8(preview))
+        if imgui.IsItemHovered() then
+            imgui.SetTooltip(safeU8(ad.text))
+        end
+
+        imgui.SameLine(imgui.GetWindowWidth() - 155)
+        if ad.fromTask then
+            imgui.TextColored(t.accent, string.format(u8"%d опубл. (отпр: %d)", ad.sentCount or 0, ad.taskSent or 0))
+        else
+            imgui.TextColored(t.accent, tostring(ad.sentCount or 0) .. u8" раз")
+        end
         imgui.PopID()
         imgui.Spacing()
     end
@@ -5476,7 +5585,7 @@ local function drawAnalyticsHistoryTab(t)
     imgui.TextColored(t.textDim, u8"Последние " .. #ad_history_log .. u8" из " .. AD_HISTORY_LIMIT .. u8" (лимит)")
     imgui.Spacing()
 
-    local sourceLabels = { manual = u8"Вручную", queue = u8"Очередь", campaign = u8"Кампания" }
+    local sourceLabels = { manual = u8"Вручную", queue = u8"Очередь", campaign = u8"Кампания", task = u8"Задача" }
 
     for i = #ad_history_log, 1, -1 do
         local entry = ad_history_log[i]
@@ -5510,7 +5619,8 @@ local CHART_PALETTE = {
 local function drawAnalyticsChartTab(t)
     local totalSent, topAd, topCount = getAdsStatsSummary()
 
-    if #ads_list == 0 or totalSent == 0 then
+    local combinedStats = getCombinedAdsStats()
+    if #combinedStats == 0 or totalSent == 0 then
         imgui.TextColored(t.textDim, u8"Пока нет статистики отправок для построения графика.")
         imgui.Spacing()
         imgui.TextColored(t.textDim, u8"Отправьте хотя бы одно объявление, чтобы здесь появилась интерактивная статистика.")
@@ -5545,9 +5655,9 @@ local function drawAnalyticsChartTab(t)
 
     imgui.Spacing(); imgui.Separator(); imgui.Spacing()
 
-    -- Подготовка данных: только объявления с ненулевым счётчиком отправок
+    -- Подготовка данных: объединяем личный список и тексты из задач (с ненулевым счётчиком)
     local activeAds = {}
-    for _, ad in ipairs(ads_list) do
+    for _, ad in ipairs(combinedStats) do
         if (ad.sentCount or 0) > 0 then
             activeAds[#activeAds + 1] = ad
         end
@@ -5879,6 +5989,75 @@ local function drawHRAnalyticsTab(t)
     end
 end
 
+local function drawHRSettingsTab(t)
+    imgui.TextColored(t.accent, fa.ICON_COG .. u8" НАСТРОЙКИ РЕКЛАМНОГО ОТДЕЛА")
+    imgui.Spacing()
+
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.55))
+    imgui.BeginChild("##hr_settings_card", imgui.ImVec2(-1, 134), true)
+        imgui.TextColored(t.accent, fa.ICON_EYE_SLASH .. u8" Фильтрация игрового чата")
+        imgui.Separator(); imgui.Spacing()
+
+        if imgui.Checkbox(u8"Скрывать рекламные объявления в чате ([Реклама US/AF/RC])##hr_hide_ads", ad_hide_chat_ads) then
+            saveSettings()
+            showToast(ad_hide_chat_ads.v and "Объявления в чате скрыты" or "Объявления в чате включены")
+        end
+        imgui.TextColored(t.textDim, u8"   Скрипт продолжает считывать объявления для задач и аналитики, но убирает их из чата.")
+        imgui.Spacing()
+
+        if imgui.Checkbox(u8"Скрывать системные сообщения очереди и /cancel ad при автоотправке##hr_hide_q", ad_hide_queue_msg) then
+            saveSettings()
+        end
+        imgui.TextColored(t.textDim, u8"   Скрывает спам об отмене заявки на модерацию и занятой очереди во время работы задачи.")
+    imgui.EndChild()
+    imgui.PopStyleColor()
+
+    imgui.Spacing()
+    imgui.TextColored(t.accent, fa.ICON_LIST_ALT .. string.format(u8" Перехваченные объявления (%d)", #ad_chat_feed))
+    imgui.SameLine(imgui.GetWindowWidth() - 125)
+    if imgui.Button(fa.ICON_TRASH .. u8" Очистить##hr_feed_clr", imgui.ImVec2(105, 24)) then
+        ad_chat_feed = {}
+    end
+
+    local feedH = math.max(140, imgui.GetContentRegionAvail().y)
+    imgui.BeginChild("##hr_ad_feed_box", imgui.ImVec2(-1, feedH), true)
+        local totalFeed = #ad_chat_feed
+        if totalFeed == 0 then
+            imgui.TextColored(t.textDim, u8"Пока нет перехваченных объявлений за текущую сессию.")
+        else
+            local rowH = 24
+            local scrollY = imgui.GetScrollY()
+            local winH = imgui.GetWindowHeight()
+            local firstIdx = math.max(1, math.floor(scrollY / rowH))
+            local lastIdx = math.min(totalFeed, math.ceil((scrollY + winH) / rowH) + 2)
+            if firstIdx > 1 then imgui.Dummy(imgui.ImVec2(1, (firstIdx - 1) * rowH)) end
+            local fdl = imgui.GetWindowDrawList()
+            local rowW = imgui.GetWindowWidth() - 24
+            for idx = firstIdx, lastIdx do
+                local item = ad_chat_feed[idx]
+                local fp = imgui.GetCursorScreenPos()
+                if imgui.InvisibleButton("##adfeed_" .. idx, imgui.ImVec2(rowW, 22)) then
+                    imgui.SetClipboardText(safeU8(item.text or ""))
+                    showToast("Строка скопирована!")
+                end
+                local hov = imgui.IsItemHovered()
+                if hov then
+                    imgui.SetTooltip(u8"ЛКМ — скопировать строку")
+                end
+                local bg = hov and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.22))
+                    or ((idx % 2 == 0) and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(1, 1, 1, 0.03))
+                    or imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0, 0, 0, 0.12)))
+                fdl:AddRectFilled(fp, imgui.ImVec2(fp.x + rowW, fp.y + 22), bg, 4.0)
+                fdl:AddText(imgui.ImVec2(fp.x + 8, fp.y + 3), imgui.ColorConvertFloat4ToU32(t.textDim), "[" .. tostring(item.time or "") .. "]")
+                local tmSz = imgui.CalcTextSize("[" .. tostring(item.time or "") .. "]")
+                fdl:AddText(imgui.ImVec2(fp.x + 14 + tmSz.x, fp.y + 3), imgui.ColorConvertFloat4ToU32(t.text), safeU8(item.text or ""))
+                imgui.SetCursorScreenPos(imgui.ImVec2(fp.x, fp.y + rowH))
+            end
+            if lastIdx < totalFeed then imgui.Dummy(imgui.ImVec2(1, (totalFeed - lastIdx) * rowH)) end
+        end
+    imgui.EndChild()
+end
+
 local function drawHRTab(t)
     imgui.TextColored(t.accent, fa.ICON_BULLHORN .. u8" РЕКЛАМНЫЙ ОТДЕЛ")
 
@@ -5917,6 +6096,13 @@ local function drawHRTab(t)
         drawSubBtn("access", fa.ICON_KEY .. u8" Доступы##hr_sub_access", 125)
     end
 
+    -- Кнопка-шестерёнка настроек рекламного отдела справа
+    imgui.SameLine(imgui.GetWindowWidth() - 52)
+    drawSubBtn("settings", fa.ICON_COG .. "##hr_sub_settings", 34)
+    if imgui.IsItemHovered() then
+        imgui.SetTooltip(u8"Настройки рекламного отдела")
+    end
+
     imgui.Spacing(); imgui.Separator(); imgui.Spacing()
 
     if hr_subtab == "control" then
@@ -5930,6 +6116,8 @@ local function drawHRTab(t)
         drawHRAdsTab(t)
     elseif hr_subtab == "access" and canManageHrAccess() then
         drawHRAccessTab(t)
+    elseif hr_subtab == "settings" then
+        drawHRSettingsTab(t)
     elseif hr_subtab == "messages" then
         drawHRMessagesTab(t)
     else
@@ -11397,7 +11585,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 3.5")
+        imgui.TextColored(t.textDim, u8 "•  Версия 3.6")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -11784,7 +11972,8 @@ sampev.onServerMessage = function(color, text)
             end
             if matchedByNick or matchedByText
                 or cleanMsg:find("Ваше объявление опубликовано")
-                or cleanMsg:find("объявление было опубликовано") then
+                or cleanMsg:find("объявление было опубликовано")
+                or cleanMsg:find("допущено к публикации модератором") then
                 onTaskAdPublished()
             elseif cleanMsg:find("отклонил") or (cleanMsg:find("объявление") and cleanMsg:find("отклонено")) then
                 onTaskAdRejected()
@@ -11834,6 +12023,30 @@ sampev.onServerMessage = function(color, text)
                 saveSettings()
             end
             showToast("Телефон выключен — отправка объявлений невозможна. Автоотправка остановлена.")
+        end
+    end
+
+    -- Перехват и опциональное скрытие рекламы в чате (ПОСЛЕ обработки задачами и автоотправкой)
+    do
+        local cleanAd = text:gsub("{%x%x%x%x%x%x}", "")
+        local adPrefix = cleanAd:match("^%[Реклама ?([A-Z]*)%]")
+        if adPrefix == "" or adPrefix == "US" or adPrefix == "AF" or adPrefix == "RC" then
+            table.insert(ad_chat_feed, 1, {
+                time = os.date("%H:%M:%S"),
+                country = adPrefix,
+                text = cleanAd
+            })
+            if #ad_chat_feed > 100 then
+                table.remove(ad_chat_feed)
+            end
+            if ad_hide_chat_ads and ad_hide_chat_ads.v then
+                return false
+            end
+        elseif ad_hide_queue_msg and ad_hide_queue_msg.v and ((ad_task_runner and ad_task_runner.active) or (ad_auto_send and ad_auto_send.v)) then
+            if cleanAd:find("Вы отменили заявку на модерацию", 1, true)
+                or cleanAd:find("Одно из ваших объявлений уже находится в очереди", 1, true) then
+                return false
+            end
         end
     end
 
