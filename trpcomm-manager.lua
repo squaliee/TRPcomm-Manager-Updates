@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 3.6
+--  Актуальная версия: 3.7
 -- =========================
 
 imgui = require 'imgui'
@@ -200,8 +200,10 @@ local function hasAccess(sectionKey)
     return false
 end
 
-SCRIPT_VERSION = "3.6"
+SCRIPT_VERSION = "3.7"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
+IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
+IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
 
 local function parseVersion(v)
     local parts = {}
@@ -245,7 +247,7 @@ local function checkForUpdates()
             lua_thread.create(function()
                 sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Найдена новая версия ' .. remoteVersion .. ', скачиваю...', -1)
 
-                local tempPath = "moonloader\\trpcomm_update_tmp.lua"
+                local tempPath = "moonloader\\config\\TRPcomm Manager Config\\trpcomm_update_tmp.dat"
                 os.remove(tempPath)
                 downloadUrlToFile(downloadUrl .. "?cb=" .. os.time(), tempPath, function() end)
 
@@ -289,6 +291,85 @@ local function checkForUpdates()
                 end
             end)
         end
+    end)
+end
+
+function syncResourceImages()
+    if not IMAGES_MANIFEST_URL or IMAGES_MANIFEST_URL == "" then return end
+    performHttpGet(IMAGES_MANIFEST_URL .. "?cb=" .. os.time(), { timeout = 12 }, function(response)
+        if not response or response.status_code ~= 200 then return end
+        local ok_j, data = pcall(cjson.decode, response.text or "")
+        if not ok_j or type(data) ~= "table" or type(data.files) ~= "table" then return end
+
+        local baseDir = getWorkingDirectory() .. "\\resource\\TRPcomm Manager\\images\\"
+        local baseUrl = tostring((data.base_url and data.base_url ~= "" and data.base_url) or IMAGES_BASE_URL or "")
+        if baseUrl ~= "" and baseUrl:sub(-1) ~= "/" then baseUrl = baseUrl .. "/" end
+
+        local missing = {}
+        for _, item in ipairs(data.files) do
+            local relPath = type(item) == "table" and tostring(item.path or "") or tostring(item or "")
+            local fileUrl = (type(item) == "table" and item.url and item.url ~= "") and tostring(item.url) or (baseUrl .. relPath)
+            relPath = relPath:gsub("\\", "/"):gsub("^/+", "")
+            -- Строго только внутри resource/TRPcomm Manager/images/, без .. и без конфигов
+            if relPath ~= "" and not relPath:find("..", 1, true) and not relPath:find(":", 1, true) and fileUrl ~= "" then
+                local winRel = relPath:gsub("/", "\\")
+                local fullPath = baseDir .. winRel
+                local needDl = not doesFileExist(fullPath)
+                if not needDl then
+                    local f = io.open(fullPath, "rb")
+                    if not f or f:seek("end") == 0 then needDl = true end
+                    if f then f:close() end
+                end
+                if needDl then
+                    missing[#missing + 1] = { rel = winRel, path = fullPath, url = fileUrl }
+                end
+            end
+        end
+
+        if #missing == 0 then return end
+
+        lua_thread.create(function()
+            createDirectory(getWorkingDirectory() .. "\\resource")
+            createDirectory(getWorkingDirectory() .. "\\resource\\TRPcomm Manager")
+            createDirectory(getWorkingDirectory() .. "\\resource\\TRPcomm Manager\\images")
+
+            local downloaded = 0
+            for _, m in ipairs(missing) do
+                local sub = m.rel:match("^(.+)\\[^\\]+$")
+                if sub then
+                    local acc = baseDir
+                    for part in sub:gmatch("[^\\]+") do
+                        acc = acc .. part .. "\\"
+                        createDirectory(acc)
+                    end
+                end
+                local done = false
+                local dlStatus = 0
+                downloadUrlToFile(m.url .. "?cb=" .. os.time(), m.path, function(id, status)
+                    if status == 6 or status == 5 then -- END / ERROR
+                        dlStatus = status
+                        done = true
+                    end
+                end)
+                local waited = 0
+                while not done and waited < 10000 do
+                    wait(100)
+                    waited = waited + 100
+                end
+                if doesFileExist(m.path) then
+                    downloaded = downloaded + 1
+                end
+            end
+            if downloaded > 0 then
+                trpcomm_logo_checked = false
+                if skin_textures then
+                    for k, v in pairs(skin_textures) do
+                        if v == false then skin_textures[k] = nil end
+                    end
+                end
+                sampAddChatMessage(string.format('{5B85C4}[TRPcomm] {FFFFFF}Докачано изображений: {5B85C4}%d{FFFFFF}.', downloaded), -1)
+            end
+        end)
     end)
 end
 
@@ -2413,7 +2494,7 @@ end
 
 
 -- ============================================================
---  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.6)
+--  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.7)
 -- ============================================================
 AD_TASKS_RAW_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json"
 AD_TASKS_API_URL = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json"
@@ -2817,6 +2898,7 @@ end
 -- ---------- Движок выполнения задачи (Task Runner) ----------
 function stopAdTask(reasonCp1251)
     ad_task_runner.active = false
+    ad_task_runner.auto_all = false
     ad_task_runner.state = "idle"
     ad_task_runner.cancel_deadline = 0
     ad_task_runner.next_action_at = 0
@@ -2833,13 +2915,116 @@ function stopAdTask(reasonCp1251)
     end
 end
 
+function findCurrentScheduledTask()
+    for _, tsk in ipairs(ad_tasks_data.tasks or {}) do
+        if tsk.enabled ~= false and tsk.cities and #tsk.cities > 0 and tsk.texts and #tsk.texts > 0 and isTimeInTaskWindow(tsk) then
+            return tsk
+        end
+    end
+    return nil
+end
+
+ad_city_pick_open     = false
+ad_city_pick_is_auto  = false
+ad_city_pick_task     = nil
+ad_city_pick_ls       = imgui.ImBool(true)
+ad_city_pick_sf       = imgui.ImBool(true)
+ad_city_pick_lv       = imgui.ImBool(true)
+
+function getRunnerCitiesForTask(task)
+    if not task or not task.cities or #task.cities == 0 then return {} end
+    local sel = ad_task_runner.selected_cities
+    if type(sel) ~= "table" then return task.cities end
+    local out = {}
+    for _, c in ipairs(task.cities) do
+        if sel[tostring(c):lower()] then
+            out[#out + 1] = c
+        end
+    end
+    if #out == 0 then return task.cities end
+    return out
+end
+
+function openTaskCityPickModal(task, isAutoAll)
+    ad_city_pick_is_auto = (isAutoAll == true)
+    ad_city_pick_task    = task
+    local allowed = { ls = false, sf = false, lv = false }
+    if isAutoAll then
+        allowed.ls, allowed.sf, allowed.lv = true, true, true
+    elseif task and task.cities then
+        for _, c in ipairs(task.cities) do
+            allowed[tostring(c):lower()] = true
+        end
+    end
+    ad_city_pick_ls.v = allowed.ls
+    ad_city_pick_sf.v = allowed.sf
+    ad_city_pick_lv.v = allowed.lv
+    ad_city_pick_open = true
+end
+
+function startAllAutoTasks(selectedCitiesMap)
+    if ad_auto_send and ad_auto_send.v then
+        ad_auto_send.v = false
+        saveSettings()
+    end
+    ad_task_runner.active = true
+    ad_task_runner.auto_all = true
+    ad_task_runner.selected_cities = selectedCitiesMap
+    ad_task_runner.state = "idle"
+    ad_task_runner.city_idx = 0
+    ad_task_runner.text_idx = 0
+    ad_task_runner.session_sent = 0
+    ad_task_runner.session_published = 0
+    ad_task_runner.session_cancelled = 0
+    ad_task_runner.session_rejected = 0
+    ad_task_runner.wait_schedule_notified = false
+
+    local cur = findCurrentScheduledTask()
+    if cur then
+        ad_task_runner.task_id = cur.id
+        showToast("Авто-режим запущен: " .. safeU8Decode(cur.title or ""))
+        sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Авто-режим задач включён. Текущая: {5B85C4}' .. safeU8Decode(cur.title or "") .. '{FFFFFF}.', -1)
+        sendTaskNextCity()
+    else
+        ad_task_runner.task_id = nil
+        ad_task_runner.state = "cooldown"
+        ad_task_runner.next_action_at = os.time() + 10
+        ad_task_runner.last_status_msg = u8"Авто-режим: ожидание задачи по расписанию МСК..."
+        showToast("Авто-режим включён (ожидание времени)")
+        sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Авто-режим задач включён — ожидаю наступления времени любой задачи по МСК.', -1)
+    end
+end
+
 function sendTaskNextCity()
+    if ad_task_runner.auto_all then
+        local cur = findTaskById(ad_task_runner.task_id)
+        if not cur or cur.enabled == false or not isTimeInTaskWindow(cur) then
+            local nextTsk = findCurrentScheduledTask()
+            if nextTsk then
+                if nextTsk.id ~= ad_task_runner.task_id then
+                    ad_task_runner.task_id = nextTsk.id
+                    ad_task_runner.city_idx = 0
+                    ad_task_runner.wait_schedule_notified = false
+                    showToast("Авто-переключение: " .. safeU8Decode(nextTsk.title or ""))
+                    sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Авто-переключение на задачу: {5B85C4}' .. safeU8Decode(nextTsk.title or "") .. '{FFFFFF}.', -1)
+                end
+            else
+                ad_task_runner.task_id = nil
+                ad_task_runner.state = "cooldown"
+                ad_task_runner.next_action_at = os.time() + 10
+                ad_task_runner.last_status_msg = u8"Авто-режим: ожидание задачи по расписанию МСК..."
+                return
+            end
+        end
+    end
+
     local task = findTaskById(ad_task_runner.task_id)
     if not task or task.enabled == false then
         stopAdTask("Задача недоступна или отключена.")
         return
     end
-    if not task.cities or #task.cities == 0 or not task.texts or #task.texts == 0 then
+    local runCities = getRunnerCitiesForTask(task)
+    if #runCities == 0 or not task.texts or #task.texts == 0 then
         stopAdTask("В задаче не указаны города или тексты.")
         return
     end
@@ -2856,7 +3041,7 @@ function sendTaskNextCity()
     end
     ad_task_runner.wait_schedule_notified = false
 
-    ad_task_runner.city_idx = (ad_task_runner.city_idx % #task.cities) + 1
+    ad_task_runner.city_idx = (ad_task_runner.city_idx % #runCities) + 1
 
     local function pickWeightedTaskIdx(tsk)
         local n = #(tsk.texts or {})
@@ -2881,7 +3066,7 @@ function sendTaskNextCity()
     end
 
     ad_task_runner.text_idx = pickWeightedTaskIdx(task)
-    local cityCode = task.cities[ad_task_runner.city_idx]
+    local cityCode = runCities[ad_task_runner.city_idx]
     local textU8   = task.texts[ad_task_runner.text_idx] or task.texts[1]
     local textCp   = safeU8Decode(textU8)
     if #textCp > AD_TEXT_MAX then textCp = textCp:sub(1, AD_TEXT_MAX) end
@@ -2893,7 +3078,7 @@ function sendTaskNextCity()
     ad_task_runner.last_status_msg = u8("Отправка в " .. tostring(cityCode):upper() .. "...")
 
     if sampIsDialogActive() or sampIsChatInputActive() then
-        ad_task_runner.city_idx = (ad_task_runner.city_idx - 1 + #task.cities) % #task.cities
+        ad_task_runner.city_idx = (ad_task_runner.city_idx - 1 + #runCities) % #runCities
         ad_task_runner.state = "cooldown"
         ad_task_runner.next_action_at = os.time() + 2
         ad_task_runner.last_status_msg = u8"Ждём закрытия диалога/чата..."
@@ -2910,13 +3095,15 @@ function sendTaskNextCity()
     sampSendChat("/sms radio" .. cityCode)
 end
 
-function startAdTask(task)
+function startAdTask(task, selectedCitiesMap)
     if not task then return end
     if ad_auto_send and ad_auto_send.v then
         ad_auto_send.v = false
         saveSettings()
     end
     ad_task_runner.active = true
+    ad_task_runner.auto_all = false
+    ad_task_runner.selected_cities = selectedCitiesMap
     ad_task_runner.task_id = task.id
     ad_task_runner.state = "idle"
     ad_task_runner.city_idx = 0
@@ -2934,8 +3121,9 @@ end
 function onTaskAdQueuedInCity()
     if not ad_task_runner.active then return end
     local task = findTaskById(ad_task_runner.task_id)
-    local timeoutSec = (task and tonumber(task.cancel_timeout_sec)) or 30
-    if timeoutSec < 5 then timeoutSec = 5 end
+    local intMin = task and tonumber(task.interval_min)
+    local delaySec = intMin and (intMin * 60) or ((task and tonumber(task.city_interval_sec)) or 60)
+    if delaySec < 10 then delaySec = 10 end
 
     ad_pending = false
     ad_pending_deadline = 0
@@ -2943,9 +3131,10 @@ function onTaskAdQueuedInCity()
     ad_task_popup_until = os.time() + 6
     ad_news_confirm_until = os.time() + 6
     ad_task_runner.state = "waiting_publish"
-    ad_task_runner.cancel_deadline = os.time() + timeoutSec
+    ad_task_runner.cancel_deadline = 0
+    ad_task_runner.next_action_at = os.time() + delaySec
     ad_task_runner.session_sent = ad_task_runner.session_sent + 1
-    ad_task_runner.last_status_msg = u8(string.format("На модерации (%s), отмена через %dс", tostring(ad_task_runner.current_city):upper(), timeoutSec))
+    ad_task_runner.last_status_msg = u8(string.format("На модерации (%s), след. город через %dс", tostring(ad_task_runner.current_city):upper(), delaySec))
     logAdControl("sent", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
     incrementTaskTextStat(ad_task_runner.current_text_cp, "sent")
 end
@@ -2980,12 +3169,16 @@ end
 
 function onTaskAdAlreadyInQueue()
     if not ad_task_runner.active then return end
+    local task = findTaskById(ad_task_runner.task_id)
     ad_pending = false
     ad_pending_deadline = 0
     ad_awaiting_next_city = false
+    ad_task_runner.session_cancelled = ad_task_runner.session_cancelled + 1
     ad_task_runner.state = "cancelling"
     ad_task_runner.next_action_at = os.time() + 2
-    ad_task_runner.last_status_msg = u8"Сброс старой очереди (/cancel ad)..."
+    ad_task_runner.last_status_msg = u8("Очередь занята — /cancel ad -> след. город")
+    showToast("/cancel ad -> след. город")
+    logAdControl("cancelled", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
     lua_thread.create(function()
         wait(50)
         sampSendChat("/cancel ad")
@@ -2997,19 +3190,11 @@ function tickAdTaskRunner()
     local now = os.time()
 
     if ad_task_runner.state == "waiting_publish" then
-        local task = findTaskById(ad_task_runner.task_id)
-        local left = ad_task_runner.cancel_deadline - now
+        local left = (ad_task_runner.next_action_at or 0) - now
         if left > 0 then
-            ad_task_runner.last_status_msg = u8(string.format("Ждём публикацию (%s) — %dс до /cancel ad", tostring(ad_task_runner.current_city):upper(), left))
+            ad_task_runner.last_status_msg = u8(string.format("Ждём публикацию (%s) — след. город через %dс", tostring(ad_task_runner.current_city):upper(), left))
         else
-            ad_task_runner.cancel_deadline = 0
-            ad_task_runner.session_cancelled = ad_task_runner.session_cancelled + 1
-            sampSendChat("/cancel ad")
-            ad_task_runner.state = "cancelling"
-            ad_task_runner.next_action_at = now + 2
-            ad_task_runner.last_status_msg = u8("Не вышло в " .. tostring(ad_task_runner.current_city):upper() .. " — /cancel ad -> след. город")
-            showToast("/cancel ad (" .. tostring(ad_task_runner.current_city):upper() .. ") -> след. город")
-            logAdControl("cancelled", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
+            sendTaskNextCity()
         end
     elseif ad_task_runner.state == "cancelling" then
         if now >= ad_task_runner.next_action_at then
@@ -3021,7 +3206,9 @@ function tickAdTaskRunner()
             sendTaskNextCity()
         else
             local task = findTaskById(ad_task_runner.task_id)
-            if task and not isTimeInTaskWindow(task) then
+            if ad_task_runner.auto_all and not task then
+                ad_task_runner.last_status_msg = u8"Авто-режим: ожидание задачи по расписанию МСК..."
+            elseif task and not isTimeInTaskWindow(task) then
                 ad_task_runner.last_status_msg = u8(string.format("Вне времени (%s - %s МСК)", tostring(task.time_from), tostring(task.time_to)))
             else
                 ad_task_runner.last_status_msg = u8(string.format("Пауза: %s до след. города", formatMMSS(left)))
@@ -3087,12 +3274,12 @@ end
 
 function drawAdTaskModal(t)
     if not ad_task_modal_open then return end
-    imgui.OpenPopup(u8"##ad_task_modal")
+    if not imgui.IsPopupOpen(u8"##ad_task_modal") then imgui.OpenPopup(u8"##ad_task_modal") end
     if #ad_task_variants == 0 then
         ad_task_variants = { { buf = imgui.ImBuffer("", AD_TEXT_BUFFER_SIZE), weight = imgui.ImInt(50) } }
     end
     local varListH = math.min(182, math.max(46, #ad_task_variants * 32 + 16))
-    imgui.SetNextWindowSize(imgui.ImVec2(780, 386 + varListH), imgui.Cond.Always)
+    imgui.SetNextWindowSize(imgui.ImVec2(780, 334 + varListH), imgui.Cond.Always)
     if imgui.BeginPopupModal(u8"##ad_task_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
         local hdr = ad_task_edit_id and u8"РЕДАКТИРОВАНИЕ ЗАДАЧИ" or u8"НОВАЯ ЗАДАЧА ДЛЯ РЕКЛАМЩИКОВ"
         imgui.TextColored(t.accent, fa.ICON_TASKS .. "  " .. hdr)
@@ -3180,10 +3367,10 @@ function drawAdTaskModal(t)
         imgui.Spacing()
 
         -- Блок 3: 2 карточки рядом (Расписание/Тайминги + Города/Статус)
-        local leftCardW, rightCardW, cardH = 445, 305, 134
+        local leftCardW, rightCardW, cardH = 445, 309, 116
         imgui.BeginGroup()
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
-        imgui.BeginChild("##tm_sched", imgui.ImVec2(leftCardW, cardH), true)
+        imgui.BeginChild("##tm_sched", imgui.ImVec2(leftCardW, cardH), true, imgui.WindowFlags.NoScrollbar)
             imgui.TextColored(t.accent, fa.ICON_CLOCK_O .. u8" РАСПИСАНИЕ И ТАЙМИНГИ")
             imgui.Separator(); imgui.Spacing()
 
@@ -3222,26 +3409,7 @@ function drawAdTaskModal(t)
                 if act then imgui.PopStyleColor() end
                 imgui.SameLine(0, 4)
             end
-            imgui.NewLine()
-
-            imgui.AlignTextToFramePadding()
-            imgui.TextColored(t.textDim, u8"/cancel ad:")
-            imgui.SameLine(105)
-            imgui.PushItemWidth(46)
-            imgui.InputInt("##t_canc", ad_task_cancel_sec, 0, 0)
-            imgui.PopItemWidth()
-            imgui.SameLine(0, 5); imgui.TextColored(t.textDim, u8"сек"); imgui.SameLine(0, 10)
-            for _, pSec in ipairs({ 30, 45, 60, 90 }) do
-                local act = (ad_task_cancel_sec.v == pSec)
-                if act then imgui.PushStyleColor(imgui.Col.Button, t.accent) end
-                if imgui.Button(string.format(u8"%dс##t_c_%d", pSec, pSec), imgui.ImVec2(36, 22)) then
-                    ad_task_cancel_sec.v = pSec
-                end
-                if act then imgui.PopStyleColor() end
-                imgui.SameLine(0, 4)
-            end
             if ad_task_interval_min.v < 1 then ad_task_interval_min.v = 1 end
-            if ad_task_cancel_sec.v < 10 then ad_task_cancel_sec.v = 10 end
         imgui.EndChild()
         imgui.PopStyleColor()
         imgui.EndGroup()
@@ -3250,7 +3418,7 @@ function drawAdTaskModal(t)
 
         imgui.BeginGroup()
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
-        imgui.BeginChild("##tm_cities", imgui.ImVec2(rightCardW, cardH), true)
+        imgui.BeginChild("##tm_cities", imgui.ImVec2(rightCardW, cardH), true, imgui.WindowFlags.NoScrollbar)
             imgui.TextColored(t.accent, fa.ICON_MAP_MARKER .. u8" ГОРОДА И СТАТУС")
             imgui.Separator(); imgui.Spacing()
 
@@ -3344,9 +3512,100 @@ function drawAdTaskModal(t)
     end
 end
 
+function drawTaskCityPickModal(t)
+    if not ad_city_pick_open then return end
+    if not imgui.IsPopupOpen(u8"##ad_task_city_pick_modal") then
+        imgui.OpenPopup(u8"##ad_task_city_pick_modal")
+    end
+    imgui.SetNextWindowSize(imgui.ImVec2(390, 210), imgui.Cond.Always)
+    if imgui.BeginPopupModal(u8"##ad_task_city_pick_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
+        local titleStr = ad_city_pick_is_auto and u8"АВТО-РЕЖИМ: ВЫБОР ГОРОДОВ" or u8"ВЫБОР ГОРОДОВ ДЛЯ ЗАДАЧИ"
+        imgui.TextColored(t.accent, fa.ICON_MAP_MARKER .. "  " .. titleStr)
+        imgui.SameLine(imgui.GetWindowWidth() - 34)
+        if imgui.Button(fa.ICON_TIMES .. "##close_cpick", imgui.ImVec2(22, 22)) then
+            ad_city_pick_open = false
+            imgui.CloseCurrentPopup()
+        end
+        imgui.Separator(); imgui.Spacing()
+
+        local subStr = ad_city_pick_is_auto
+            and u8"Выберите города, в которые будут отправляться задачи:"
+            or (u8"Задача: " .. tostring((ad_city_pick_task and ad_city_pick_task.title) or u8"Без названия"))
+        imgui.TextColored(t.textDim, subStr)
+        imgui.Spacing()
+
+        local allowed = { ls = false, sf = false, lv = false }
+        if ad_city_pick_is_auto then
+            allowed.ls, allowed.sf, allowed.lv = true, true, true
+        elseif ad_city_pick_task and ad_city_pick_task.cities then
+            for _, c in ipairs(ad_city_pick_task.cities) do
+                allowed[tostring(c):lower()] = true
+            end
+        end
+
+        local function drawPickCity(code, label, boolVal, colOn)
+            if not allowed[code] then
+                imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.18, 0.19, 0.22, 0.50))
+                imgui.PushStyleColor(imgui.Col.Text, t.textDim)
+                imgui.Button(label .. u8" (нет)##cp_" .. code, imgui.ImVec2(114, 38))
+                imgui.PopStyleColor(2)
+                return
+            end
+            local on = boolVal.v
+            if on then
+                imgui.PushStyleColor(imgui.Col.Button, colOn)
+                imgui.PushStyleColor(imgui.Col.ButtonHovered, colOn)
+            else
+                imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.85))
+            end
+            if imgui.Button(label .. "##cp_" .. code, imgui.ImVec2(114, 38)) then
+                boolVal.v = not boolVal.v
+            end
+            imgui.PopStyleColor(on and 2 or 1)
+        end
+
+        drawPickCity("ls", "LS", ad_city_pick_ls, imgui.ImVec4(0.24, 0.68, 0.42, 0.95))
+        imgui.SameLine(0, 8)
+        drawPickCity("sf", "SF", ad_city_pick_sf, imgui.ImVec4(0.26, 0.56, 0.86, 0.95))
+        imgui.SameLine(0, 8)
+        drawPickCity("lv", "LV", ad_city_pick_lv, imgui.ImVec4(0.84, 0.56, 0.20, 0.95))
+
+        imgui.Spacing(); imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.60, 0.36, 0.95))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.26, 0.72, 0.44, 1.0))
+        local go = imgui.Button(fa.ICON_PLAY .. u8" Запустить##cpick_go", imgui.ImVec2(236, 32))
+        imgui.PopStyleColor(2)
+        if go then
+            local selMap = {}
+            local anySel = false
+            if allowed.ls and ad_city_pick_ls.v then selMap.ls = true; anySel = true end
+            if allowed.sf and ad_city_pick_sf.v then selMap.sf = true; anySel = true end
+            if allowed.lv and ad_city_pick_lv.v then selMap.lv = true; anySel = true end
+            if not anySel then
+                showToast("Выберите хотя бы один город!")
+            else
+                ad_city_pick_open = false
+                imgui.CloseCurrentPopup()
+                if ad_city_pick_is_auto then
+                    startAllAutoTasks(selMap)
+                else
+                    startAdTask(ad_city_pick_task, selMap)
+                end
+            end
+        end
+        imgui.SameLine(0, 8)
+        if imgui.Button(u8"Отмена##cpick_cancel", imgui.ImVec2(114, 32)) then
+            ad_city_pick_open = false
+            imgui.CloseCurrentPopup()
+        end
+        imgui.EndPopup()
+    end
+end
+
 function drawAdManagersModal(t)
     if not ad_managers_modal_open then return end
-    imgui.OpenPopup(u8"##ad_managers_modal")
+    if not imgui.IsPopupOpen(u8"##ad_managers_modal") then imgui.OpenPopup(u8"##ad_managers_modal") end
     imgui.SetNextWindowSize(imgui.ImVec2(400, 340), imgui.Cond.Always)
     if imgui.BeginPopupModal(u8"##ad_managers_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
         imgui.TextColored(t.accent, fa.ICON_SHIELD .. u8" Кураторы и замы (доступ к задачам)")
@@ -3597,7 +3856,7 @@ function drawHRAccessTab(t)
     imgui.EndChild()
 
     if ad_access_confirm_open then
-        imgui.OpenPopup(u8"##acc_del_confirm")
+        if not imgui.IsPopupOpen(u8"##acc_del_confirm") then imgui.OpenPopup(u8"##acc_del_confirm") end
         imgui.SetNextWindowSize(imgui.ImVec2(315, 96), imgui.Cond.Always)
         if imgui.BeginPopupModal(u8"##acc_del_confirm", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
             imgui.TextColored(t.accent, fa.ICON_EXCLAMATION_TRIANGLE .. u8" Подтверждение удаления")
@@ -3656,7 +3915,28 @@ function drawHRTasksTab(t)
 
     -- Верхняя панель
     imgui.TextColored(t.accent, fa.ICON_TASKS .. u8" ЗАДАЧИ ДЛЯ РЕКЛАМЩИКОВ")
-    imgui.SameLine(imgui.GetWindowWidth() - (isMgr and 290 or 140))
+    local isAutoAll = ad_task_runner.active and ad_task_runner.auto_all
+    local rightStart = imgui.GetWindowWidth() - (isMgr and 445 or 295)
+    imgui.SameLine(rightStart)
+    if isAutoAll then
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.68, 0.20, 0.22, 0.90))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.85, 0.26, 0.28, 1.0))
+        if imgui.Button(fa.ICON_STOP .. u8" Стоп авто##stop_auto_all", imgui.ImVec2(145, 26)) then
+            stopAdTask("Авто-режим задач остановлен.")
+        end
+        imgui.PopStyleColor(2)
+    else
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.58, 0.36, 0.92))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.26, 0.72, 0.44, 1.0))
+        if imgui.Button(fa.ICON_PLAY .. u8" Авто-режим##start_auto_all", imgui.ImVec2(145, 26)) then
+            openTaskCityPickModal(nil, true)
+        end
+        imgui.PopStyleColor(2)
+    end
+    if imgui.IsItemHovered() then
+        imgui.SetTooltip(u8"Включить все активные задачи сразу:\nскрипт сам переключается на задачу по времени МСК.")
+    end
+    imgui.SameLine()
     if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##refresh_tasks", imgui.ImVec2(115, 26)) then
         fetchAdTasks(true)
         if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(true) end
@@ -3680,7 +3960,7 @@ function drawHRTasksTab(t)
             bdl:AddRectFilled(imgui.ImVec2(bp.x - 8, bp.y - 6), imgui.ImVec2(bp.x - 4, bp.y + 56),
                 imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.35, 0.95, 0.55, 1.0)), 2.0)
 
-            imgui.TextColored(imgui.ImVec4(0.35, 0.95, 0.55, 1.0), fa.ICON_PLAY_CIRCLE .. u8" В работе: " .. (activeTask and activeTask.title or u8"Задача"))
+            imgui.TextColored(imgui.ImVec4(0.35, 0.95, 0.55, 1.0), fa.ICON_PLAY_CIRCLE .. (ad_task_runner.auto_all and u8" [Авто-режим] " or u8" В работе: ") .. (activeTask and activeTask.title or u8"Ожидание по расписанию МСК"))
             imgui.SameLine(imgui.GetWindowWidth() - 135)
             imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.68, 0.20, 0.22, 0.90))
             imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.85, 0.26, 0.28, 1.0))
@@ -3880,7 +4160,7 @@ function drawHRTasksTab(t)
                     else
                         if isEnabled then
                             if imgui.Button(fa.ICON_PLAY .. u8" Включить##start_" .. i, imgui.ImVec2(105, 24)) then
-                                startAdTask(task)
+                                openTaskCityPickModal(task, false)
                             end
                         else
                             imgui.TextColored(t.textDim, u8"Отключено")
@@ -3921,8 +4201,6 @@ function drawHRTasksTab(t)
                     imgui.SameLine(0, 5)
                     drawPill(fa.ICON_REFRESH .. string.format(u8" %d мин", dispIntMin), t.accent, 0.14)
                     imgui.SameLine(0, 5)
-                    drawPill(fa.ICON_BAN .. string.format(u8" %dс", tonumber(task.cancel_timeout_sec) or 30), imgui.ImVec4(0.95, 0.62, 0.32, 1.0), 0.14)
-                    imgui.SameLine(0, 5)
                     drawPill(fa.ICON_BULLHORN .. string.format(u8" %d вар.", varCount), imgui.ImVec4(0.76, 0.56, 0.98, 1.0), 0.14)
 
                     -- Строка 3: Превью текста + комментарий
@@ -3954,7 +4232,21 @@ function drawHRControlTab(t)
     local dl = imgui.GetWindowDrawList()
     local mp = imgui.GetMousePos()
 
-    -- Заголовок + кнопка Обновить
+    -- Кнопка "Назад" + Заголовок + кнопка Обновить
+    if open_tabs[active_tab_idx] and open_tabs[active_tab_idx].kind == "hr_control" then
+        if imgui.Button(fa.ICON_ARROW_LEFT .. u8" Назад##ctrl_back", imgui.ImVec2(88, 26)) then
+            local curIdx = active_tab_idx
+            closeTab(curIdx)
+            for ti, tb in ipairs(open_tabs) do
+                if tb.kind == "hr" or tb.kind == "advertising" then
+                    active_tab_idx = ti
+                    break
+                end
+            end
+        end
+        imgui.SameLine(0, 12)
+        imgui.AlignTextToFramePadding()
+    end
     imgui.TextColored(t.accent, fa.ICON_EYE .. u8" КОНТРОЛЬ РЕКЛАМЩИКОВ")
     imgui.SameLine()
     imgui.TextColored(t.textDim, u8"(Google Таблица)")
@@ -5968,7 +6260,7 @@ local function drawHRAnalyticsTab(t)
             pushed = 2
         end
         if imgui.Button(fa.ICON_EYE .. u8" Контроль##analytics_sub_control", imgui.ImVec2(130, 28)) then
-            analytics_subtab = "control"
+            openTab("hr_control", u8"Контроль")
             if ad_control_last_fetch == 0 then
                 fetchAdControlSummary()
             end
@@ -6126,6 +6418,7 @@ local function drawHRTab(t)
 
     drawAdTaskModal(t)
     drawAdManagersModal(t)
+    drawTaskCityPickModal(t)
 end
 
 -- ============================================================
@@ -7512,7 +7805,7 @@ function actor_mod.drawAssignmentsTab(t)
 
     -- Модалка создания назначения
     if actor_mod.assign_modal_open then
-        imgui.OpenPopup(u8"##act_asg_modal")
+        if not imgui.IsPopupOpen(u8"##act_asg_modal") then imgui.OpenPopup(u8"##act_asg_modal") end
         imgui.SetNextWindowSize(imgui.ImVec2(460, 360), imgui.Cond.Always)
         if imgui.BeginPopupModal(u8"##act_asg_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
             imgui.TextColored(t.accent, fa.ICON_PLUS .. u8" Назначить роль актёру")
@@ -8720,6 +9013,7 @@ function photo_mod.startCam()
     photo_mod.cam_tyaw   = photo_mod.cam_yaw
     photo_mod.cam_tpitch = photo_mod.cam_pitch
     photo_mod.cam_last_clock = os.clock()
+    photo_mod.cam_applied_fov = nil
     photo_mod.cam_active = true
 
     if photo_mod.cam_freeze.v then
@@ -8741,9 +9035,10 @@ end
 function photo_mod.stopCam()
     if not photo_mod.cam_active then return end
     photo_mod.cam_active = false
+    photo_mod.cam_applied_fov = nil
     restoreCameraJumpcut()
     setCameraBehindPlayer()
-    cameraSetLerpFov(70.0, 70.0, 50, true)
+    cameraSetLerpFov(70.0, 70.0, 0, true)
     freezeCharPosition(PLAYER_PED, false)
     if photo_mod.cam_hide_hud.v and not photo_mod.shoot_mode then
         displayHud(true)
@@ -8960,7 +9255,10 @@ function photo_mod.tick()
 
     setFixedCameraPosition(photo_mod.cam_x, photo_mod.cam_y, photo_mod.cam_z, 0.0, 0.0, 0.0)
     pointCameraAtPoint(lookX, lookY, lookZ, 2)
-    cameraSetLerpFov(photo_mod.cam_fov.v, photo_mod.cam_fov.v, 50, true)
+    if photo_mod.cam_applied_fov ~= photo_mod.cam_fov.v then
+        photo_mod.cam_applied_fov = photo_mod.cam_fov.v
+        cameraSetLerpFov(photo_mod.cam_fov.v, photo_mod.cam_fov.v, 0, true)
+    end
 end
 
 function photo_mod.drawCamTab(t)
@@ -11585,7 +11883,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 3.6")
+        imgui.TextColored(t.textDim, u8 "•  Версия 3.7")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -11733,13 +12031,14 @@ function imgui.OnDrawFrame()
 
                     imgui.BeginChild("TabContent", imgui.ImVec2(0, 0), true)
             local activeTab = open_tabs[active_tab_idx]
-            local RESTRICTED_SECTIONS = { photographer = true, tracker = true, hr = true, advertising = true, roles = true, quicksms = true }
+            local RESTRICTED_SECTIONS = { photographer = true, tracker = true, hr = true, advertising = true, hr_control = true, roles = true, quicksms = true }
             local ACCESS_KEY_BY_KIND = {
                 roles = "actors",
                 photographer = "photographers",
                 tracker = "curators",
                 hr = "advertising",
                 advertising = "advertising",
+                hr_control = "advertising",
                 quicksms = "advertising",
             }
 
@@ -11769,6 +12068,8 @@ function imgui.OnDrawFrame()
                     drawTrackerTab(t)
                 elseif (activeTab.kind == "hr" or activeTab.kind == "advertising") and (hasAccess("advertising") or hasAccess("hr")) then
                     drawHRTab(t)
+                elseif activeTab.kind == "hr_control" and (isAdManager() or canManageHrAccess()) then
+                    drawHRControlTab(t)
                 elseif activeTab.kind == "calendar" then
                     drawHRCalendarTab(t)
                 elseif activeTab.kind == "radiolog" then
@@ -11807,8 +12108,8 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
         return false
     end
 
-    if (ad_pending or ad_awaiting_next_city) and (cleanText:find("уже находится в очереди") or cleanText:find("Одно из ваших объявлений уже")) then
-        if ad_pending_source == "task" and ad_task_runner and ad_task_runner.active then
+    if (ad_pending or ad_awaiting_next_city or (ad_task_runner and ad_task_runner.active)) and (cleanText:find("уже находится в очереди") or cleanText:find("Одно из ваших объявлений уже")) then
+        if ad_task_runner and ad_task_runner.active then
             sampSendDialogResponse(dialogId, 1, 0, "")
             onTaskAdAlreadyInQueue()
             return false
@@ -11840,7 +12141,7 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             incrementAdSentCount(ad_pending_text)
             logAdHistory(ad_pending_text, ad_pending_source, ad_pending_event_label)
             ad_text.v = ""
-            if ad_pending_source == "task" and ad_task_runner and ad_task_runner.active then
+            if ad_task_runner and ad_task_runner.active then
                 onTaskAdQueuedInCity()
             else
                 local cCode = (ad_pending_cities and ad_pending_cities[ad_pending_city_pos]) or ""
@@ -12161,8 +12462,8 @@ do
             if file then
                 local text = file:read("*all")
                 file:close()
-                local lua_code = loadstring("return {"..text.."}")
-                if lua_code then
+                local ok_ls, lua_code = pcall(loadstring, "return {"..text.."}")
+                if ok_ls and type(lua_code) == "function" then
                     local ok, result = pcall(lua_code)
                     if ok and type(result) == "table" then return result end
                 end
@@ -14622,6 +14923,8 @@ function main()
         wait(200)
         checkForUpdates()
         wait(200)
+        syncResourceImages()
+        wait(200)
         loadAllAccessLists()
         wait(200)
         fetchCalendarEvents()
@@ -14682,7 +14985,7 @@ function main()
         if ad_pending and not ad_awaiting_next_city and ad_pending_deadline > 0 and os.time() > ad_pending_deadline then
             ad_pending = false
             ad_pending_deadline = 0
-            if ad_pending_source == "task" and ad_task_runner and ad_task_runner.active then
+            if ad_task_runner and ad_task_runner.active then
                 ad_task_runner.state = "cooldown"
                 ad_task_runner.next_action_at = os.time() + 4
                 ad_task_runner.last_status_msg = u8"Таймаут диалога — повтор через 4с"
