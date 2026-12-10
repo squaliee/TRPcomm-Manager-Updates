@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 3.8
+--  Актуальная версия: 3.9
 -- =========================
 
 imgui = require 'imgui'
@@ -222,7 +222,7 @@ local function hasAccess(sectionKey)
     return false
 end
 
-SCRIPT_VERSION = "3.8"
+SCRIPT_VERSION = "3.9"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -1161,6 +1161,7 @@ local defaultSettings = {
         notifications_enabled = "true",
         chat_notifications_enabled = "true",
         task_notifications_enabled = "true",
+        dept_chat_in_samp = "true",
         seasonal_theme = "true",
         ad_schedule_enabled = "false",
         ad_schedule_from_hour = "21",
@@ -1475,6 +1476,7 @@ delete_textdraw_was_active = false
 notifications_enabled = imgui.ImBool(mainIni.settings.notifications_enabled == nil or boolFromSetting(mainIni.settings.notifications_enabled))
 chat_notifications_enabled = imgui.ImBool(mainIni.settings.chat_notifications_enabled == nil or boolFromSetting(mainIni.settings.chat_notifications_enabled))
 task_notifications_enabled = imgui.ImBool(mainIni.settings.task_notifications_enabled == nil or boolFromSetting(mainIni.settings.task_notifications_enabled))
+dept_chat_in_samp = imgui.ImBool(mainIni.settings.dept_chat_in_samp == nil or boolFromSetting(mainIni.settings.dept_chat_in_samp))
 
 local function deleteAllAcs(id)
     local bs = raknetNewBitStream()
@@ -1518,6 +1520,7 @@ local function saveSettings()
             notifications_enabled = tostring(notifications_enabled.v),
             chat_notifications_enabled = tostring(chat_notifications_enabled and chat_notifications_enabled.v or false),
             task_notifications_enabled = tostring(task_notifications_enabled and task_notifications_enabled.v or false),
+            dept_chat_in_samp = tostring(dept_chat_in_samp and dept_chat_in_samp.v or false),
             seasonal_theme = tostring(seasonal and seasonal.enabled and seasonal.enabled.v or false),
             ad_interval_minutes = tostring(ad_interval_minutes.v),
             ad_city_ls = tostring(ad_city_ls.v),
@@ -2643,6 +2646,7 @@ ad_task_to_m            = imgui.ImInt(20)
 ad_task_interval_min    = imgui.ImInt(1)
 ad_task_cancel_sec      = imgui.ImInt(30)
 ad_task_enabled         = imgui.ImBool(true)
+ad_task_strict_cities   = imgui.ImBool(false)
 
 -- Буферы управления замами и контролем
 ad_managers_modal_open  = false
@@ -2934,6 +2938,7 @@ ad_city_pick_lv       = imgui.ImBool(true)
 
 function getRunnerCitiesForTask(task)
     if not task or not task.cities or #task.cities == 0 then return {} end
+    if task.strict_cities == true then return task.cities end
     local sel = ad_task_runner.selected_cities
     if type(sel) ~= "table" then return task.cities end
     local out = {}
@@ -2947,6 +2952,10 @@ function getRunnerCitiesForTask(task)
 end
 
 function openTaskCityPickModal(task, isAutoAll)
+    if not isAutoAll and task and task.strict_cities == true then
+        startAdTask(task, nil)
+        return
+    end
     ad_city_pick_is_auto = (isAutoAll == true)
     ad_city_pick_task    = task
     local allowed = { ls = false, sf = false, lv = false }
@@ -3253,6 +3262,7 @@ function openTaskModal(task)
         ad_task_interval_min.v = tonumber(task.interval_min) or math.max(1, math.floor((tonumber(task.city_interval_sec) or 60) / 60))
         ad_task_cancel_sec.v   = tonumber(task.cancel_timeout_sec) or 30
         ad_task_enabled.v      = (task.enabled ~= false)
+        ad_task_strict_cities.v = (task.strict_cities == true)
     else
         ad_task_edit_id = nil
         ad_task_title_buf.v = ""
@@ -3269,6 +3279,7 @@ function openTaskModal(task)
         ad_task_interval_min.v = 1
         ad_task_cancel_sec.v   = 30
         ad_task_enabled.v      = true
+        ad_task_strict_cities.v = false
     end
     ad_task_modal_open = true
 end
@@ -3280,7 +3291,7 @@ function drawAdTaskModal(t)
         ad_task_variants = { { buf = imgui.ImBuffer("", AD_TEXT_BUFFER_SIZE), weight = imgui.ImInt(50) } }
     end
     local varListH = math.min(182, math.max(46, #ad_task_variants * 32 + 16))
-    imgui.SetNextWindowSize(imgui.ImVec2(780, 334 + varListH), imgui.Cond.Always)
+    imgui.SetNextWindowSize(imgui.ImVec2(780, 358 + varListH), imgui.Cond.Always)
     if imgui.BeginPopupModal(u8"##ad_task_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
         local hdr = ad_task_edit_id and u8"РЕДАКТИРОВАНИЕ ЗАДАЧИ" or u8"НОВАЯ ЗАДАЧА ДЛЯ РЕКЛАМЩИКОВ"
         imgui.TextColored(t.accent, fa.ICON_TASKS .. "  " .. hdr)
@@ -3368,7 +3379,7 @@ function drawAdTaskModal(t)
         imgui.Spacing()
 
         -- Блок 3: 2 карточки рядом (Расписание/Тайминги + Города/Статус)
-        local leftCardW, rightCardW, cardH = 445, 309, 116
+        local leftCardW, rightCardW, cardH = 445, 309, 140
         imgui.BeginGroup()
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
         imgui.BeginChild("##tm_sched", imgui.ImVec2(leftCardW, cardH), true, imgui.WindowFlags.NoScrollbar)
@@ -3444,10 +3455,22 @@ function drawAdTaskModal(t)
             local en = ad_task_enabled.v
             imgui.PushStyleColor(imgui.Col.Button, en and imgui.ImVec4(0.20, 0.58, 0.36, 0.90) or imgui.ImVec4(0.32, 0.34, 0.40, 0.80))
             imgui.PushStyleColor(imgui.Col.ButtonHovered, en and imgui.ImVec4(0.26, 0.70, 0.44, 1.0) or imgui.ImVec4(0.42, 0.44, 0.50, 0.95))
-            if imgui.Button((en and fa.ICON_CHECK_CIRCLE .. u8" Статус: Задача активна" or fa.ICON_PAUSE .. u8" Статус: На паузе") .. "##t_en_btn", imgui.ImVec2(-1, 30)) then
+            if imgui.Button((en and fa.ICON_CHECK_CIRCLE .. u8" Статус: Задача активна" or fa.ICON_PAUSE .. u8" Статус: На паузе") .. "##t_en_btn", imgui.ImVec2(-1, 26)) then
                 ad_task_enabled.v = not ad_task_enabled.v
             end
             imgui.PopStyleColor(2)
+
+            imgui.Spacing()
+            local strictC = ad_task_strict_cities.v
+            imgui.PushStyleColor(imgui.Col.Button, strictC and t.accent or imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.85))
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, strictC and t.accent or t.buttonHov)
+            if imgui.Button((strictC and fa.ICON_LOCK .. u8" Города: Строго указанные" or fa.ICON_SLIDERS .. u8" Города: Свободный выбор") .. "##t_strict_btn", imgui.ImVec2(-1, 26)) then
+                ad_task_strict_cities.v = not ad_task_strict_cities.v
+            end
+            imgui.PopStyleColor(2)
+            if imgui.IsItemHovered() then
+                imgui.SetTooltip(u8"Включено — игрок не сможет менять города при запуске.\nВыключено — игрок сам выбирает нужные города.")
+            end
         imgui.EndChild()
         imgui.PopStyleColor()
         imgui.EndGroup()
@@ -3490,6 +3513,7 @@ function drawAdTaskModal(t)
                     city_interval_sec  = ad_task_interval_min.v * 60,
                     cancel_timeout_sec = ad_task_cancel_sec.v,
                     enabled = ad_task_enabled.v,
+                    strict_cities = ad_task_strict_cities.v,
                     created_by = safeU8(clientName or "Curator"),
                     updated_at = os.time(),
                 }
@@ -11613,9 +11637,21 @@ dept_chat = dept_chat or {
     msgs         = {},
     loading      = {},
     last_fetch   = {},
-    last_seen_ts = {},
+    initialized  = {},
+    seen_keys    = {},
     do_scroll    = false,
 }
+
+function dept_chat.printToSamp(dept, sender, msgCp)
+    if not (dept_chat_in_samp and dept_chat_in_samp.v) then return end
+    local meta = {
+        advertising   = { col = "{C485FF}", tag = "[Реклама /tc]" },
+        actors        = { col = "{5EC8FF}", tag = "[Актёры /ac]" },
+        photographers = { col = "{6AE88E}", tag = "[Фото /pc]" },
+    }
+    local d = meta[dept] or { col = "{5B85C4}", tag = "[Отдел]" }
+    sampAddChatMessage(string.format("%s%s {FFFFFF}%s: %s", d.col, d.tag, tostring(sender or "Unknown"), tostring(msgCp or "")), -1)
+end
 
 function dept_chat.fetch(dept, force)
     local url = getEffectiveControlUrl and getEffectiveControlUrl() or ""
@@ -11635,34 +11671,35 @@ function dept_chat.fetch(dept, force)
                 if #data.messages ~= prevN then
                     dept_chat.do_scroll = true
                 end
-                local maxTs = 0
-                local newestMsg = nil
+
+                dept_chat.seen_keys[dept] = dept_chat.seen_keys[dept] or {}
+                local seen = dept_chat.seen_keys[dept]
+                local wasInit = dept_chat.initialized[dept] == true
+                local myLow = clientName and clientName:lower() or ""
+                local activeTab = open_tabs[active_tab_idx]
+                local viewingDept = main_window_state.v and activeTab and activeTab.kind == "radiolog" and dept_chat.mode == dept
+
                 for _, m in ipairs(data.messages) do
-                    local mts = tonumber(m.ts) or 0
-                    if mts >= maxTs then
-                        maxTs = mts
-                        newestMsg = m
-                    end
-                end
-                local prevSeen = dept_chat.last_seen_ts[dept]
-                if prevSeen == nil then
-                    dept_chat.last_seen_ts[dept] = maxTs
-                elseif maxTs > prevSeen and newestMsg then
-                    dept_chat.last_seen_ts[dept] = maxTs
-                    local activeTab = open_tabs[active_tab_idx]
-                    local viewingDept = main_window_state.v and activeTab and activeTab.kind == "radiolog" and dept_chat.mode == dept
-                    local myLow = clientName and clientName:lower() or ""
-                    local sender = tostring(newestMsg.nick or "")
-                    if not viewingDept and sender:lower() ~= myLow then
-                        if rlog then rlog.unread = true end
-                        if chat_notifications_enabled and chat_notifications_enabled.v then
-                            local deptShort = ({ advertising = "HR", actors = "Актёры", photographers = "Фото" })[dept] or dept
-                            local msgCp = safeU8Decode(newestMsg.text or "")
-                            if #msgCp > 40 then msgCp = msgCp:sub(1, 37) .. "..." end
-                            showToast(sender .. " (" .. deptShort .. "): " .. msgCp)
+                    local sender = tostring(m.nick or "")
+                    local key = tostring(m.ts or "") .. "|" .. sender .. "|" .. tostring(m.text or "")
+                    if not seen[key] then
+                        seen[key] = true
+                        if wasInit and sender:lower() ~= myLow then
+                            local msgCp = safeU8Decode(m.text or "")
+                            dept_chat.printToSamp(dept, sender, msgCp)
+                            if not viewingDept then
+                                if rlog then rlog.unread = true end
+                                if chat_notifications_enabled and chat_notifications_enabled.v then
+                                    local deptShort = ({ advertising = "HR", actors = "Актёры", photographers = "Фото" })[dept] or dept
+                                    local preview = msgCp
+                                    if #preview > 40 then preview = preview:sub(1, 37) .. "..." end
+                                    showToast(sender .. " (" .. deptShort .. "): " .. preview)
+                                end
+                            end
                         end
                     end
                 end
+                dept_chat.initialized[dept] = true
             end
         end
     end, function()
@@ -11683,6 +11720,8 @@ function dept_chat.send(dept, textU8)
         dept      = dept,
     })
     dept_chat.do_scroll = true
+    dept_chat.printToSamp(dept, nick, safeU8Decode(textU8))
+
     local body = cjson.encode({
         action    = "chat_send",
         dept      = dept,
@@ -11726,38 +11765,71 @@ function rlog.drawTab(t)
     end
 
     -- ============================================================
-    --  ЛЕВАЯ КОЛОНКА: КАНАЛЫ (РАЦИЯ / ЧАТЫ ОТДЕЛОВ), ЛЕНТА И ОТПРАВКА
+    --  ЛЕВАЯ ПАНЕЛЬ КАНАЛОВ + ЦЕНТРАЛЬНАЯ ЧАСТЬ ЧАТА
     -- ============================================================
+    local chanW = 166
+    local chanGap = 10
+    local chatW = leftW - chanW - chanGap
+
+    -- 0. Сайдбар каналов слева
     imgui.BeginGroup()
+        imgui.PushStyleColor(imgui.Col.ChildWindowBg, cardBg)
+        imgui.PushStyleColor(imgui.Col.Border, cardBorder)
+        imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
+        imgui.BeginChild("##rlog_channels_sidebar", imgui.ImVec2(chanW, 0), true, imgui.WindowFlags.NoScrollbar)
+            imgui.TextColored(t.accent, fa.ICON_COMMENTS .. u8" КАНАЛЫ")
+            imgui.Separator(); imgui.Spacing()
 
-        -- 0. Переключатель каналов: Рация + отделы (без кураторов)
-        local channels = {
-            { key = "radio", label = fa.ICON_BULLHORN .. u8" Рация (/rc)", allowed = true },
-            { key = "advertising", label = fa.ICON_BULLHORN .. u8" Чат: Рекламщики", allowed = (hasAccess("advertising") or isDevNick() or canManageHrAccess()) },
-            { key = "actors", label = fa.ICON_USERS .. u8" Чат: Актёры", allowed = (hasAccess("actors") or isDevNick()) },
-            { key = "photographers", label = fa.ICON_CAMERA .. u8" Чат: Фотографы", allowed = (hasAccess("photographers") or isDevNick()) },
-        }
-        for _, ch in ipairs(channels) do
-            if ch.allowed then
-                local act = (dept_chat.mode == ch.key)
-                if act then
-                    imgui.PushStyleColor(imgui.Col.Button, t.accent)
-                    imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
-                else
-                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.88))
-                end
-                if imgui.Button(ch.label .. "##rlog_ch_" .. ch.key, imgui.ImVec2(0, 26)) then
-                    dept_chat.mode = ch.key
-                    if ch.key ~= "radio" then
-                        dept_chat.fetch(ch.key, true)
+            local channels = {
+                { key = "radio",         label = u8"Рация",      cmd = "/rc", icon = fa.ICON_BULLHORN, col = t.accent,                             allowed = true },
+                { key = "advertising",   label = u8"Рекламщики", cmd = "/tc", icon = fa.ICON_BULLHORN, col = imgui.ImVec4(0.76, 0.52, 0.98, 1.0),  allowed = (hasAccess("advertising") or isDevNick() or canManageHrAccess()) },
+                { key = "actors",        label = u8"Актёры",     cmd = "/ac", icon = fa.ICON_USERS,    col = imgui.ImVec4(0.38, 0.76, 1.00, 1.0),  allowed = (hasAccess("actors") or isDevNick()) },
+                { key = "photographers", label = u8"Фотографы",  cmd = "/pc", icon = fa.ICON_CAMERA,   col = imgui.ImVec4(0.35, 0.90, 0.55, 1.0),  allowed = (hasAccess("photographers") or isDevNick()) },
+            }
+
+            local sdl = imgui.GetWindowDrawList()
+            local btnW = chanW - 16
+            for _, ch in ipairs(channels) do
+                if ch.allowed then
+                    local act = (dept_chat.mode == ch.key)
+                    local cp = imgui.GetCursorScreenPos()
+                    if imgui.InvisibleButton("##rlog_ch_" .. ch.key, imgui.ImVec2(btnW, 38)) then
+                        dept_chat.mode = ch.key
+                        if ch.key ~= "radio" then
+                            dept_chat.fetch(ch.key, true)
+                        end
                     end
+                    local hov = imgui.IsItemHovered()
+                    local bgC = act and imgui.ImVec4(ch.col.x, ch.col.y, ch.col.z, 0.22)
+                        or (hov and imgui.ImVec4(1, 1, 1, 0.06) or imgui.ImVec4(0, 0, 0, 0.16))
+                    sdl:AddRectFilled(cp, imgui.ImVec2(cp.x + btnW, cp.y + 38), imgui.ColorConvertFloat4ToU32(bgC), 6.0)
+                    if act then
+                        sdl:AddRectFilled(cp, imgui.ImVec2(cp.x + 3.5, cp.y + 38), imgui.ColorConvertFloat4ToU32(ch.col), 2.0)
+                    end
+                    sdl:AddText(imgui.ImVec2(cp.x + 10, cp.y + 6), imgui.ColorConvertFloat4ToU32(act and ch.col or t.textDim), ch.icon .. " " .. ch.label)
+                    sdl:AddText(imgui.ImVec2(cp.x + 10, cp.y + 21), imgui.ColorConvertFloat4ToU32(t.textDim), ch.cmd)
+                    imgui.Dummy(imgui.ImVec2(1, 4))
                 end
-                imgui.PopStyleColor(act and 2 or 1)
-                imgui.SameLine(0, 6)
             end
-        end
-        imgui.NewLine()
 
+            imgui.Spacing(); imgui.Separator(); imgui.Spacing()
+            imgui.TextColored(t.textDim, u8"Отображение:")
+            if imgui.Checkbox(u8"В чат SA:MP##dept_in_samp", dept_chat_in_samp) then
+                saveSettings()
+                showToast(dept_chat_in_samp.v and "Чаты отделов выводятся в SA:MP" or "Чаты отделов только в меню")
+            end
+            if imgui.IsItemHovered() then
+                imgui.SetTooltip(u8"Показывать сообщения отделов (/ac, /tc, /pc)\nв игровом чате SA:MP или только здесь в меню.")
+            end
+        imgui.EndChild()
+        imgui.PopStyleVar()
+        imgui.PopStyleColor(2)
+    imgui.EndGroup()
+
+    imgui.SameLine(0, chanGap)
+
+    -- Центральная область чата
+    imgui.BeginGroup()
         if dept_chat.mode ~= "radio" then
             dept_chat.fetch(dept_chat.mode, false)
         end
@@ -11766,35 +11838,35 @@ function rlog.drawTab(t)
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, cardBg)
         imgui.PushStyleColor(imgui.Col.Border, cardBorder)
         imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
-        imgui.BeginChild("##rlog_toolbar", imgui.ImVec2(leftW, 44), true)
+        imgui.BeginChild("##rlog_toolbar", imgui.ImVec2(chatW, 44), true)
             imgui.AlignTextToFramePadding()
             if dept_chat.mode == "radio" then
                 imgui.TextColored(t.accent, fa.ICON_BULLHORN .. u8" Рация")
-                imgui.SameLine(85)
-                imgui.PushItemWidth(175)
+                imgui.SameLine(72)
+                imgui.PushItemWidth(120)
                 imgui.InputText("##rlog_filter", rlog.filter_buf)
                 imgui.PopItemWidth()
-                if imgui.IsItemHovered() then imgui.SetTooltip(u8"Поиск по нику или тексту сообщения в рации") end
+                if imgui.IsItemHovered() then imgui.SetTooltip(u8"Поиск по нику или тексту") end
 
-                imgui.SameLine(0, 8)
-                if imgui.Checkbox(u8"Только руководство##rlog_only_staff", rlog.only_staff) then end
-                imgui.SameLine(0, 8)
-                if imgui.Checkbox(u8"Без OOC (/rc!)##rlog_only_ic", rlog.only_ic) then end
+                imgui.SameLine(0, 6)
+                if imgui.Checkbox(u8"Руковод.##rlog_only_staff", rlog.only_staff) then end
+                imgui.SameLine(0, 6)
+                if imgui.Checkbox(u8"Без OOC##rlog_only_ic", rlog.only_ic) then end
 
-                imgui.SameLine(leftW - 102)
-                if imgui.Button(fa.ICON_TRASH_O .. u8" Очистить##rlog_clear", imgui.ImVec2(92, 24)) then
+                imgui.SameLine(chatW - 96)
+                if imgui.Button(fa.ICON_TRASH_O .. u8" Очист.##rlog_clear", imgui.ImVec2(86, 24)) then
                     rlog.messages = {}
                 end
             else
-                local deptTitles = { advertising = u8"Чат рекламщиков", actors = u8"Чат актёров", photographers = u8"Чат фотографов" }
+                local deptTitles = { advertising = u8"Рекламщики (/tc)", actors = u8"Актёры (/ac)", photographers = u8"Фотографы (/pc)" }
                 imgui.TextColored(t.accent, fa.ICON_COMMENTS .. " " .. (deptTitles[dept_chat.mode] or u8"Чат отдела"))
-                imgui.SameLine(185)
-                imgui.PushItemWidth(220)
-                imgui.InputText("##rlog_filter", rlog.filter_buf)
+                imgui.SameLine(175)
+                imgui.PushItemWidth(185)
+                imgui.InputText("##rlog_filter_dept", rlog.filter_buf)
                 imgui.PopItemWidth()
                 if imgui.IsItemHovered() then imgui.SetTooltip(u8"Поиск по нику или тексту сообщения") end
-                imgui.SameLine(leftW - 115)
-                if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##dept_chat_ref", imgui.ImVec2(105, 24)) then
+                imgui.SameLine(chatW - 110)
+                if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##dept_chat_ref", imgui.ImVec2(100, 24)) then
                     dept_chat.fetch(dept_chat.mode, true)
                 end
             end
@@ -11805,11 +11877,11 @@ function rlog.drawTab(t)
         imgui.Spacing()
 
         -- 2. Лента сообщений
-        local feedH = imgui.GetContentRegionAvail().y - 46
+        local feedH = imgui.GetContentRegionAvail().y - 50
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, cardBg)
         imgui.PushStyleColor(imgui.Col.Border, cardBorder)
         imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
-        imgui.BeginChild("##rlog_feed", imgui.ImVec2(leftW, feedH), true)
+        imgui.BeginChild("##rlog_feed", imgui.ImVec2(chatW, feedH), true)
 
             local rawFilter = u8:decode(rlog.filter_buf.v):gsub("^%s+", ""):gsub("%s+$", ""):lower()
             local shown = 0
@@ -11947,9 +12019,9 @@ function rlog.drawTab(t)
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, cardBg)
         imgui.PushStyleColor(imgui.Col.Border, cardBorder)
         imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
-        imgui.BeginChild("##rlog_send_bar", imgui.ImVec2(leftW, 38), true)
+        imgui.BeginChild("##rlog_send_bar", imgui.ImVec2(chatW, 42), true, imgui.WindowFlags.NoScrollbar)
             local isDeptMode = (dept_chat.mode ~= "radio")
-            imgui.PushItemWidth(leftW - (isDeptMode and 140 or 210))
+            imgui.PushItemWidth(chatW - (isDeptMode and 140 or 210))
             local enterPressed = imgui.InputText("##rlog_input_msg", rlog.chat_input_buf, imgui.InputTextFlags.EnterReturnsTrue)
             imgui.PopItemWidth()
 
@@ -12105,7 +12177,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 3.8")
+        imgui.TextColored(t.textDim, u8 "•  Версия 3.9")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -15180,7 +15252,7 @@ function main()
         while true do
             wait(15000)
             bgTick = bgTick + 1
-            if chat_notifications_enabled and chat_notifications_enabled.v and dept_chat and dept_chat.fetch then
+            if ((chat_notifications_enabled and chat_notifications_enabled.v) or (dept_chat_in_samp and dept_chat_in_samp.v)) and dept_chat and dept_chat.fetch then
                 if hasAccess("advertising") or isDevNick() or canManageHrAccess() then dept_chat.fetch("advertising", true) end
                 if hasAccess("actors") or isDevNick() then dept_chat.fetch("actors", true) end
                 if hasAccess("photographers") or isDevNick() then dept_chat.fetch("photographers", true) end
@@ -15208,6 +15280,45 @@ function main()
         sampRegisterChatCommand('trptoast', function(arg)
         local msg = (arg and arg ~= "") and arg or "Тестовое уведомление TRPcomm Manager"
         showToast(msg)
+    end)
+
+        sampRegisterChatCommand('ac', function(arg)
+        if not (hasAccess("actors") or isDevNick()) then
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}У вас нет доступа к чату актёров.', -1)
+            return
+        end
+        local txt = tostring(arg or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if txt == "" then
+            sampAddChatMessage('{5EC8FF}[Актёры /ac] {FFFFFF}Использование: /ac [сообщение]', -1)
+            return
+        end
+        dept_chat.send("actors", safeU8(txt))
+    end)
+
+        sampRegisterChatCommand('tc', function(arg)
+        if not (hasAccess("advertising") or isDevNick() or canManageHrAccess()) then
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}У вас нет доступа к чату рекламного отдела.', -1)
+            return
+        end
+        local txt = tostring(arg or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if txt == "" then
+            sampAddChatMessage('{C485FF}[Реклама /tc] {FFFFFF}Использование: /tc [сообщение]', -1)
+            return
+        end
+        dept_chat.send("advertising", safeU8(txt))
+    end)
+
+        sampRegisterChatCommand('pc', function(arg)
+        if not (hasAccess("photographers") or isDevNick()) then
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}У вас нет доступа к чату фотографов.', -1)
+            return
+        end
+        local txt = tostring(arg or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if txt == "" then
+            sampAddChatMessage('{6AE88E}[Фото /pc] {FFFFFF}Использование: /pc [сообщение]', -1)
+            return
+        end
+        dept_chat.send("photographers", safeU8(txt))
     end)
 
 
@@ -15248,31 +15359,65 @@ function main()
             advanceAfterNewsPopup()
         end
 
+        local function getCardThemeRgb()
+            local bgRgb, accRgb = 0x15151B, 0x5B85C4
+            if getTheme then
+                local th = getTheme()
+                if th then
+                    if th.accent then
+                        local r = math.max(0, math.min(255, math.floor(th.accent.x * 255)))
+                        local g = math.max(0, math.min(255, math.floor(th.accent.y * 255)))
+                        local b = math.max(0, math.min(255, math.floor(th.accent.z * 255)))
+                        accRgb = r * 0x10000 + g * 0x100 + b
+                    end
+                    if th.windowBg then
+                        local r = math.max(0, math.min(255, math.floor(th.windowBg.x * 255)))
+                        local g = math.max(0, math.min(255, math.floor(th.windowBg.y * 255)))
+                        local b = math.max(0, math.min(255, math.floor(th.windowBg.z * 255)))
+                        bgRgb = r * 0x10000 + g * 0x100 + b
+                    end
+                end
+            end
+            return bgRgb, accRgb
+        end
+
         if notifications_enabled.v and toast_timer > 0 then
             toast_timer = toast_timer - 1
             local sw, sh = getScreenResolution()
+            local cardW, cardH = 300, 74
+            local SLIDE_IN, SLIDE_OUT, TOTAL = 15, 15, 150
 
-            local alpha
-            if toast_timer > 135 then
-                alpha = (150 - toast_timer) / 15.0   -- появление
-            elseif toast_timer < 15 then
-                alpha = toast_timer / 15.0            -- исчезание
-            else
-                alpha = 1.0                           -- полная видимость
+            local p = 0.0
+            local elapsed = TOTAL - toast_timer
+            if elapsed <= SLIDE_IN then
+                local t = elapsed / SLIDE_IN
+                p = 1.0 - (1.0 - (1.0 - t) ^ 3)
+            elseif toast_timer <= SLIDE_OUT then
+                local t = (SLIDE_OUT - toast_timer) / SLIDE_OUT
+                p = t ^ 3
             end
-            alpha = math.max(0.0, math.min(1.0, alpha))
 
-            local a_bg    = math.floor(alpha * 0xCC)
-            local a_full  = math.floor(alpha * 0xFF)
+            local x0 = (sw - cardW - 20) + p * (cardW + 40)
+            local y0 = sh - cardH - 20 - ((event_card_timer > 0) and 98 or 0)
 
-            local col_bg     = a_bg   * 0x1000000 + 0x111111
-            local col_accent = a_full * 0x1000000 + 0x5B85C4 -- фирменный синий TRPcomm вместо золотого из trinity
-            local col_white  = a_full * 0x1000000 + 0xFFFFFF
+            local bgRgb, accRgb = getCardThemeRgb()
+            local col_bg     = 0xE2 * 0x1000000 + bgRgb
+            local col_accent = 0xFF * 0x1000000 + accRgb
+            local col_white  = 0xFF * 0x1000000 + 0xFFFFFF
 
-            renderDrawBox(sw - 330, sh - 80, 320, 55, col_bg)
-            renderDrawBox(sw - 330, sh - 80, 4, 55, col_accent)
-            renderFontDrawText(toast_font, "TRPcomm Manager", sw - 318, sh - 75, col_accent)
-            renderFontDrawText(toast_font, safeU8Decode(toast_text), sw - 318, sh - 58, col_white)
+            renderDrawBox(x0, y0, cardW, cardH, col_bg)
+            renderDrawBox(x0, y0 + cardH - 2, cardW, 2, col_accent)
+
+            if event_card_logo_texture then
+                renderDrawTexture(event_card_logo_texture, x0 + 14, y0 + (cardH - 42) / 2, 42, 42, 0.0, col_white)
+            end
+
+            local textX = x0 + 14 + 42 + 12
+            local maxW = cardW - (textX - x0) - 12
+            local msgCp = safeU8Decode(toast_text)
+            local msgFitted = truncateToWidth(event_card_font_time, msgCp, maxW)
+            renderFontDrawText(event_card_font_title, "TRPcomm Manager", textX, y0 + 16, col_accent)
+            renderFontDrawText(event_card_font_time, msgFitted, textX, y0 + 38, col_white)
         end
 
         if notifications_enabled.v and event_card_timer > 0 then
@@ -15296,8 +15441,9 @@ function main()
             local x0 = (sw - cardW - 20) + p * (cardW + 40)
             local y0 = sh - cardH - 20
 
-            local col_bg     = 0xD8 * 0x1000000 + 0x15151B
-            local col_accent = 0xFF * 0x1000000 + 0x5B85C4
+            local bgRgb, accRgb = getCardThemeRgb()
+            local col_bg     = 0xE2 * 0x1000000 + bgRgb
+            local col_accent = 0xFF * 0x1000000 + accRgb
             local col_white  = 0xFF * 0x1000000 + 0xFFFFFF
             local col_dim    = 0xFF * 0x1000000 + 0x9A9AA5
 
