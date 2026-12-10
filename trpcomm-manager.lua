@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 3.7
+--  Актуальная версия: 3.8
 -- =========================
 
 imgui = require 'imgui'
@@ -139,6 +139,28 @@ function _enqueueHttp(method, url, args, onSuccess, onError)
 end
 
 function performHttpGet(url, args, onSuccess, onError)
+    if tostring(url or ""):find("script.google.com", 1, true) then
+        _httpNextId = _httpNextId + 1
+        local tmpPath = string.format("moonloader\\config\\TRPcomm Manager Config\\_gas_get_%d.tmp", _httpNextId)
+        os.remove(tmpPath)
+        downloadUrlToFile(url, tmpPath, function(dlId, status)
+            if status == 6 then
+                local f = io.open(tmpPath, "rb")
+                local body = f and f:read("*a") or ""
+                if f then f:close() end
+                os.remove(tmpPath)
+                if body ~= "" then
+                    if onSuccess then onSuccess({ status_code = 200, text = body }) end
+                else
+                    if onError then onError("empty GAS response") end
+                end
+            elseif status == 7 then
+                os.remove(tmpPath)
+                if onError then onError("GAS download error") end
+            end
+        end)
+        return
+    end
     _enqueueHttp("GET", url, args or { timeout = 12 }, onSuccess, onError)
 end
 
@@ -200,7 +222,7 @@ local function hasAccess(sectionKey)
     return false
 end
 
-SCRIPT_VERSION = "3.7"
+SCRIPT_VERSION = "3.8"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -1137,6 +1159,8 @@ local defaultSettings = {
         remove_armour = "false",
         delete_textdraw = "false",
         notifications_enabled = "true",
+        chat_notifications_enabled = "true",
+        task_notifications_enabled = "true",
         seasonal_theme = "true",
         ad_schedule_enabled = "false",
         ad_schedule_from_hour = "21",
@@ -1449,6 +1473,8 @@ remove_armour = imgui.ImBool(boolFromSetting(mainIni.settings.remove_armour))
 delete_textdraw = imgui.ImBool(boolFromSetting(mainIni.settings.delete_textdraw))
 delete_textdraw_was_active = false
 notifications_enabled = imgui.ImBool(mainIni.settings.notifications_enabled == nil or boolFromSetting(mainIni.settings.notifications_enabled))
+chat_notifications_enabled = imgui.ImBool(mainIni.settings.chat_notifications_enabled == nil or boolFromSetting(mainIni.settings.chat_notifications_enabled))
+task_notifications_enabled = imgui.ImBool(mainIni.settings.task_notifications_enabled == nil or boolFromSetting(mainIni.settings.task_notifications_enabled))
 
 local function deleteAllAcs(id)
     local bs = raknetNewBitStream()
@@ -1490,6 +1516,8 @@ local function saveSettings()
             remove_armour = tostring(remove_armour.v),
             delete_textdraw = tostring(delete_textdraw.v),
             notifications_enabled = tostring(notifications_enabled.v),
+            chat_notifications_enabled = tostring(chat_notifications_enabled and chat_notifications_enabled.v or false),
+            task_notifications_enabled = tostring(task_notifications_enabled and task_notifications_enabled.v or false),
             seasonal_theme = tostring(seasonal and seasonal.enabled and seasonal.enabled.v or false),
             ad_interval_minutes = tostring(ad_interval_minutes.v),
             ad_city_ls = tostring(ad_city_ls.v),
@@ -2494,7 +2522,7 @@ end
 
 
 -- ============================================================
---  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.7)
+--  ЗАДАЧИ КУРАТОРА, РОТАЦИЯ С /cancel ad И КОНТРОЛЬ (v3.8)
 -- ============================================================
 AD_TASKS_RAW_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json"
 AD_TASKS_API_URL = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json"
@@ -2776,14 +2804,29 @@ function fetchAdTasks(force)
     ad_tasks_loading = true
     ad_tasks_last_fetch = now
 
-    local url = AD_TASKS_RAW_URL .. "?cb=" .. os.time()
+    local gasUrl = getEffectiveControlUrl and getEffectiveControlUrl() or ""
+    local url = (gasUrl ~= "") and (gasUrl .. "?action=tasks&cb=" .. os.time()) or (AD_TASKS_RAW_URL .. "?cb=" .. os.time())
     performHttpGet(url, { timeout = 12 }, function(response)
         ad_tasks_loading = false
         ad_tasks_last_fetch = os.time()
         if response and response.status_code == 200 then
             local ok_json, data = pcall(cjson.decode, response.text or "")
             if ok_json and type(data) == "table" then
-                ad_tasks_data.tasks       = type(data.tasks) == "table" and data.tasks or {}
+                local wasLoaded = ad_tasks_loaded
+                ad_known_task_ids = ad_known_task_ids or {}
+                local newTasks = type(data.tasks) == "table" and data.tasks or {}
+                for _, tsk in ipairs(newTasks) do
+                    local tid = tostring(tsk.id or "")
+                    if tid ~= "" then
+                        if wasLoaded and not ad_known_task_ids[tid] and tsk.enabled ~= false then
+                            if task_notifications_enabled and task_notifications_enabled.v then
+                                showToast("Новая задача: " .. safeU8Decode(tsk.title or ""))
+                            end
+                        end
+                        ad_known_task_ids[tid] = true
+                    end
+                end
+                ad_tasks_data.tasks       = newTasks
                 ad_tasks_data.managers    = type(data.managers) == "table" and data.managers or {}
                 ad_tasks_data.control_url = tostring(data.control_url or "")
                 ad_tasks_data.updated_by  = tostring(data.updated_by or "")
@@ -2812,86 +2855,44 @@ end
 
 function pushAdTasksToGithub(onSuccessMsg)
     if ad_tasks_updating then return end
+    local gasUrl = getEffectiveControlUrl and getEffectiveControlUrl() or ""
+    if gasUrl == "" then
+        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}URL Google Apps Script не задан в config.json.', -1)
+        return
+    end
     ad_tasks_updating = true
-    showToast("Сохранение задач на GitHub...")
+    showToast("Сохранение задач в таблицу...")
 
-    lua_thread.create(function()
-        local token = getEffectiveGithubToken()
+    local nick = clientName or "Curator"
+    ad_tasks_data.updated_by = safeU8(nick)
+    ad_tasks_data.updated_at = os.time()
 
-        if token == "" then
-            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка: GitHub Token не найден в config.json для вашего аккаунта.', -1)
-            showToast("GitHub токен недоступен")
-            ad_tasks_updating = false
-            return
-        end
+    local payload = cjson.encode({
+        action     = "tasks_save",
+        tasks      = ad_tasks_data.tasks or {},
+        updated_by = ad_tasks_data.updated_by,
+        updated_at = ad_tasks_data.updated_at,
+    })
 
-        local ok_get, get_resp = pcall(requests.get, AD_TASKS_API_URL, {
-            headers = {
-                ["Authorization"] = "Bearer " .. token,
-                ["User-Agent"]    = "TRPcomm-Manager",
-                ["Accept"]        = "application/vnd.github.v3+json",
-            },
-            timeout = 10
-        })
-
-        local current_sha = nil
-        if ok_get and get_resp then
-            if get_resp.status_code == 200 then
-                local ok_json, file_info = pcall(cjson.decode, get_resp.text or "")
-                if ok_json and file_info and file_info.sha then
-                    current_sha = file_info.sha
-                end
-            elseif get_resp.status_code ~= 404 then
-                sampAddChatMessage(string.format('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка связи с GitHub API (HTTP %s).', tostring(get_resp.status_code)), -1)
-                ad_tasks_updating = false
-                return
-            end
-        else
-            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Не удалось подключиться к GitHub API.', -1)
-            ad_tasks_updating = false
-            return
-        end
-
-        local nick = clientName or "Curator"
-        ad_tasks_data.updated_by = safeU8(nick)
-        ad_tasks_data.updated_at = os.time()
-
-        local json_str = cjson.encode({
-            tasks       = ad_tasks_data.tasks or {},
-            managers    = ad_tasks_data.managers or {},
-            control_url = ad_tasks_data.control_url or "",
-            updated_by  = ad_tasks_data.updated_by,
-            updated_at  = ad_tasks_data.updated_at,
-        })
-        local b64_mod = require 'base64'
-        local put_payload = {
-            message = "Update ad tasks via TRPcomm by " .. safeU8(nick),
-            content = b64_mod.encode(json_str),
-            branch  = "main",
-        }
-        if current_sha then put_payload.sha = current_sha end
-
-        local ok_put, put_resp = pcall(requests.put, AD_TASKS_API_URL, {
-            headers = {
-                ["Authorization"] = "Bearer " .. token,
-                ["User-Agent"]    = "TRPcomm-Manager",
-                ["Content-Type"]  = "application/json",
-                ["Accept"]        = "application/vnd.github.v3+json",
-            },
-            data = cjson.encode(put_payload),
-            timeout = 15,
-        })
-
+    performHttpPost(gasUrl, {
+        headers = { ["Content-Type"] = "application/json" },
+        data = payload,
+        allow_redirects = false,
+        timeout = 15,
+    }, function(resp)
         ad_tasks_updating = false
-        if ok_put and put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
+        if resp and (resp.status_code == 200 or resp.status_code == 302) then
             ad_tasks_last_fetch = os.time()
-            local msg = onSuccessMsg or "Задачи сохранены на GitHub!"
+            local msg = onSuccessMsg or "Задачи сохранены в таблицу!"
             showToast(msg)
             sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. msg, -1)
         else
-            local code = ok_put and put_resp and tostring(put_resp.status_code) or "сеть"
-            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения задач на GitHub (' .. code .. ').', -1)
+            local code = resp and tostring(resp.status_code) or "сеть"
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения задач в таблицу (' .. code .. ').', -1)
         end
+    end, function(err)
+        ad_tasks_updating = false
+        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сети при сохранении задач: ' .. tostring(err or ""), -1)
     end)
 end
 
@@ -3454,7 +3455,7 @@ function drawAdTaskModal(t)
         imgui.Spacing(); imgui.Separator(); imgui.Spacing()
         imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.22, 0.62, 0.38, 0.95))
         imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.28, 0.74, 0.46, 1.0))
-        local saveClicked = imgui.Button(fa.ICON_CHECK .. u8" Сохранить и отправить на GitHub##save_task", imgui.ImVec2(270, 32))
+        local saveClicked = imgui.Button(fa.ICON_CHECK .. u8" Сохранить задачу##save_task", imgui.ImVec2(270, 32))
         imgui.PopStyleColor(2)
         if saveClicked then
             local title = ad_task_title_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
@@ -8255,9 +8256,9 @@ local function drawSettingsTab(t)
         local showGhCard  = false
 
         -- 4. Карточка игрового процесса и оптимизации (стильные строки-тумблеры)
-        local tweaksH = 228
+        local tweaksH = 292
         if not showSmsCard and not showGhCard then
-            tweaksH = math.max(228, imgui.GetContentRegionAvail().y)
+            tweaksH = math.max(292, imgui.GetContentRegionAvail().y)
         end
 
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, cardBg)
@@ -8302,6 +8303,16 @@ local function drawSettingsTab(t)
 
             imgui.Dummy(imgui.ImVec2(1, 2))
             drawToggleRow("toasts", fa.ICON_BELL, u8"Всплывающие уведомления (Toasts)", notifications_enabled, function()
+                saveSettings()
+            end)
+
+            imgui.Dummy(imgui.ImVec2(1, 2))
+            drawToggleRow("chat_toasts", fa.ICON_COMMENTS, u8"Уведомления чата (рация / отдел)", chat_notifications_enabled, function()
+                saveSettings()
+            end)
+
+            imgui.Dummy(imgui.ImVec2(1, 2))
+            drawToggleRow("task_toasts", fa.ICON_TASKS, u8"Уведомления о новых задачах", task_notifications_enabled, function()
                 saveSettings()
             end)
 
@@ -11583,9 +11594,111 @@ function rlog.onServerMessage(color, text)
     rlog.do_scroll = true
 
     local activeTab = open_tabs[active_tab_idx]
-    if not main_window_state.v or not activeTab or activeTab.kind ~= "radiolog" then
+    local viewingRadio = main_window_state.v and activeTab and activeTab.kind == "radiolog" and (not dept_chat or dept_chat.mode == "radio")
+    if not viewingRadio then
         rlog.unread = true
+        if chat_notifications_enabled and chat_notifications_enabled.v then
+            local myLow = clientName and clientName:lower() or ""
+            if pureNick:lower() ~= myLow then
+                local preview = body:gsub("^%s+", ""):gsub("%s+$", "")
+                if #preview > 42 then preview = preview:sub(1, 39) .. "..." end
+                showToast(pureNick .. " (/rc): " .. preview)
+            end
+        end
     end
+end
+
+dept_chat = dept_chat or {
+    mode         = "radio", -- "radio" | "advertising" | "actors" | "photographers"
+    msgs         = {},
+    loading      = {},
+    last_fetch   = {},
+    last_seen_ts = {},
+    do_scroll    = false,
+}
+
+function dept_chat.fetch(dept, force)
+    local url = getEffectiveControlUrl and getEffectiveControlUrl() or ""
+    if url == "" or dept_chat.loading[dept] then return end
+    local now = os.time()
+    if not force and (now - (dept_chat.last_fetch[dept] or 0) < 4) then return end
+    dept_chat.loading[dept] = true
+    dept_chat.last_fetch[dept] = now
+    performHttpGet(url .. "?action=chat&dept=" .. dept .. "&limit=80&cb=" .. now, { timeout = 10 }, function(resp)
+        dept_chat.loading[dept] = false
+        dept_chat.last_fetch[dept] = os.time()
+        if resp and resp.status_code == 200 then
+            local ok_j, data = pcall(cjson.decode, resp.text or "")
+            if ok_j and type(data) == "table" and type(data.messages) == "table" then
+                local prevN = #(dept_chat.msgs[dept] or {})
+                dept_chat.msgs[dept] = data.messages
+                if #data.messages ~= prevN then
+                    dept_chat.do_scroll = true
+                end
+                local maxTs = 0
+                local newestMsg = nil
+                for _, m in ipairs(data.messages) do
+                    local mts = tonumber(m.ts) or 0
+                    if mts >= maxTs then
+                        maxTs = mts
+                        newestMsg = m
+                    end
+                end
+                local prevSeen = dept_chat.last_seen_ts[dept]
+                if prevSeen == nil then
+                    dept_chat.last_seen_ts[dept] = maxTs
+                elseif maxTs > prevSeen and newestMsg then
+                    dept_chat.last_seen_ts[dept] = maxTs
+                    local activeTab = open_tabs[active_tab_idx]
+                    local viewingDept = main_window_state.v and activeTab and activeTab.kind == "radiolog" and dept_chat.mode == dept
+                    local myLow = clientName and clientName:lower() or ""
+                    local sender = tostring(newestMsg.nick or "")
+                    if not viewingDept and sender:lower() ~= myLow then
+                        if rlog then rlog.unread = true end
+                        if chat_notifications_enabled and chat_notifications_enabled.v then
+                            local deptShort = ({ advertising = "HR", actors = "Актёры", photographers = "Фото" })[dept] or dept
+                            local msgCp = safeU8Decode(newestMsg.text or "")
+                            if #msgCp > 40 then msgCp = msgCp:sub(1, 37) .. "..." end
+                            showToast(sender .. " (" .. deptShort .. "): " .. msgCp)
+                        end
+                    end
+                end
+            end
+        end
+    end, function()
+        dept_chat.loading[dept] = false
+        dept_chat.last_fetch[dept] = os.time()
+    end)
+end
+
+function dept_chat.send(dept, textU8)
+    local url = getEffectiveControlUrl and getEffectiveControlUrl() or ""
+    if url == "" or not textU8 or textU8 == "" then return end
+    local nick = clientName or "Unknown"
+    dept_chat.msgs[dept] = dept_chat.msgs[dept] or {}
+    table.insert(dept_chat.msgs[dept], {
+        date_time = os.date("%d.%m %H:%M"),
+        nick      = safeU8(nick),
+        text      = textU8,
+        dept      = dept,
+    })
+    dept_chat.do_scroll = true
+    local body = cjson.encode({
+        action    = "chat_send",
+        dept      = dept,
+        nick      = safeU8(nick),
+        text      = textU8,
+        date_time = os.date("%d.%m %H:%M"),
+        ts        = os.time(),
+    })
+    performHttpPost(url, {
+        headers = { ["Content-Type"] = "application/json" },
+        data = body,
+        allow_redirects = false,
+        timeout = 10
+    }, function()
+        dept_chat.fetch(dept, true)
+    end)
 end
 
 function rlog.drawTab(t)
@@ -11613,31 +11726,77 @@ function rlog.drawTab(t)
     end
 
     -- ============================================================
-    --  ЛЕВАЯ КОЛОНКА: ПАНЕЛЬ ФИЛЬТРОВ, ЛЕНТА РАЦИИ И БЫСТРАЯ ОТПРАВКА
+    --  ЛЕВАЯ КОЛОНКА: КАНАЛЫ (РАЦИЯ / ЧАТЫ ОТДЕЛОВ), ЛЕНТА И ОТПРАВКА
     -- ============================================================
     imgui.BeginGroup()
 
-        -- 1. Верхняя панель управления логом
+        -- 0. Переключатель каналов: Рация + отделы (без кураторов)
+        local channels = {
+            { key = "radio", label = fa.ICON_BULLHORN .. u8" Рация (/rc)", allowed = true },
+            { key = "advertising", label = fa.ICON_BULLHORN .. u8" Чат: Рекламщики", allowed = (hasAccess("advertising") or isDevNick() or canManageHrAccess()) },
+            { key = "actors", label = fa.ICON_USERS .. u8" Чат: Актёры", allowed = (hasAccess("actors") or isDevNick()) },
+            { key = "photographers", label = fa.ICON_CAMERA .. u8" Чат: Фотографы", allowed = (hasAccess("photographers") or isDevNick()) },
+        }
+        for _, ch in ipairs(channels) do
+            if ch.allowed then
+                local act = (dept_chat.mode == ch.key)
+                if act then
+                    imgui.PushStyleColor(imgui.Col.Button, t.accent)
+                    imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+                else
+                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.88))
+                end
+                if imgui.Button(ch.label .. "##rlog_ch_" .. ch.key, imgui.ImVec2(0, 26)) then
+                    dept_chat.mode = ch.key
+                    if ch.key ~= "radio" then
+                        dept_chat.fetch(ch.key, true)
+                    end
+                end
+                imgui.PopStyleColor(act and 2 or 1)
+                imgui.SameLine(0, 6)
+            end
+        end
+        imgui.NewLine()
+
+        if dept_chat.mode ~= "radio" then
+            dept_chat.fetch(dept_chat.mode, false)
+        end
+
+        -- 1. Верхняя панель управления
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, cardBg)
         imgui.PushStyleColor(imgui.Col.Border, cardBorder)
         imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
         imgui.BeginChild("##rlog_toolbar", imgui.ImVec2(leftW, 44), true)
             imgui.AlignTextToFramePadding()
-            imgui.TextColored(t.accent, fa.ICON_BULLHORN .. u8" Рация")
-            imgui.SameLine(85)
-            imgui.PushItemWidth(175)
-            imgui.InputText("##rlog_filter", rlog.filter_buf)
-            imgui.PopItemWidth()
-            if imgui.IsItemHovered() then imgui.SetTooltip(u8"Поиск по нику или тексту сообщения в рации") end
+            if dept_chat.mode == "radio" then
+                imgui.TextColored(t.accent, fa.ICON_BULLHORN .. u8" Рация")
+                imgui.SameLine(85)
+                imgui.PushItemWidth(175)
+                imgui.InputText("##rlog_filter", rlog.filter_buf)
+                imgui.PopItemWidth()
+                if imgui.IsItemHovered() then imgui.SetTooltip(u8"Поиск по нику или тексту сообщения в рации") end
 
-            imgui.SameLine(0, 8)
-            if imgui.Checkbox(u8"Только руководство##rlog_only_staff", rlog.only_staff) then end
-            imgui.SameLine(0, 8)
-            if imgui.Checkbox(u8"Без OOC (/rc!)##rlog_only_ic", rlog.only_ic) then end
+                imgui.SameLine(0, 8)
+                if imgui.Checkbox(u8"Только руководство##rlog_only_staff", rlog.only_staff) then end
+                imgui.SameLine(0, 8)
+                if imgui.Checkbox(u8"Без OOC (/rc!)##rlog_only_ic", rlog.only_ic) then end
 
-            imgui.SameLine(leftW - 102)
-            if imgui.Button(fa.ICON_TRASH_O .. u8" Очистить##rlog_clear", imgui.ImVec2(92, 24)) then
-                rlog.messages = {}
+                imgui.SameLine(leftW - 102)
+                if imgui.Button(fa.ICON_TRASH_O .. u8" Очистить##rlog_clear", imgui.ImVec2(92, 24)) then
+                    rlog.messages = {}
+                end
+            else
+                local deptTitles = { advertising = u8"Чат рекламщиков", actors = u8"Чат актёров", photographers = u8"Чат фотографов" }
+                imgui.TextColored(t.accent, fa.ICON_COMMENTS .. " " .. (deptTitles[dept_chat.mode] or u8"Чат отдела"))
+                imgui.SameLine(185)
+                imgui.PushItemWidth(220)
+                imgui.InputText("##rlog_filter", rlog.filter_buf)
+                imgui.PopItemWidth()
+                if imgui.IsItemHovered() then imgui.SetTooltip(u8"Поиск по нику или тексту сообщения") end
+                imgui.SameLine(leftW - 115)
+                if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##dept_chat_ref", imgui.ImVec2(105, 24)) then
+                    dept_chat.fetch(dept_chat.mode, true)
+                end
             end
         imgui.EndChild()
         imgui.PopStyleVar()
@@ -11645,7 +11804,7 @@ function rlog.drawTab(t)
 
         imgui.Spacing()
 
-        -- 2. Лента сообщений рации
+        -- 2. Лента сообщений
         local feedH = imgui.GetContentRegionAvail().y - 46
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, cardBg)
         imgui.PushStyleColor(imgui.Col.Border, cardBorder)
@@ -11656,6 +11815,50 @@ function rlog.drawTab(t)
             local shown = 0
             local dl = imgui.GetWindowDrawList()
 
+            if dept_chat.mode ~= "radio" then
+                local list = dept_chat.msgs[dept_chat.mode] or {}
+                for idx, m in ipairs(list) do
+                    local nkStr = tostring(m.nick or "Unknown")
+                    local txStr = tostring(m.text or "")
+                    local passText = (rawFilter == "") or nkStr:lower():find(rawFilter, 1, true) or safeU8Decode(txStr):lower():find(rawFilter, 1, true)
+                    if passText then
+                        shown = shown + 1
+                        local st = rlog.staff[nkStr:lower()]
+                        local accentCol = st and st.color or t.accent
+                        local pos = imgui.GetCursorScreenPos()
+                        local cw = imgui.GetContentRegionAvailWidth()
+                        imgui.BeginChild("##dchat_msg_" .. idx, imgui.ImVec2(-1, 48), true)
+                            local cdl = imgui.GetWindowDrawList()
+                            local cp = imgui.GetCursorScreenPos()
+                            cdl:AddRectFilled(imgui.ImVec2(cp.x - 8, cp.y - 8), imgui.ImVec2(cp.x - 4, cp.y + 40),
+                                imgui.ColorConvertFloat4ToU32(accentCol), 2.0)
+
+                            imgui.TextColored(t.textDim, "[" .. tostring(m.date_time or "") .. "]")
+                            imgui.SameLine(0, 6)
+                            if st then
+                                imgui.TextColored(st.color, st.icon .. " " .. st.role)
+                                imgui.SameLine(0, 6)
+                            end
+                            imgui.TextColored(st and st.color or t.text, nkStr)
+                            imgui.PushTextWrapPos(cw - 16)
+                            imgui.TextColored(t.text, txStr)
+                            imgui.PopTextWrapPos()
+                        imgui.EndChild()
+                        if imgui.IsItemClicked(1) then
+                            imgui.SetClipboardText(nkStr .. ": " .. txStr)
+                            showToast("Сообщение скопировано!")
+                        end
+                    end
+                end
+                if shown == 0 then
+                    imgui.Spacing()
+                    imgui.TextColored(t.textDim, dept_chat.loading[dept_chat.mode] and u8"  Загрузка сообщений..." or u8"  Сообщений в этом отделе пока нет.")
+                end
+                if dept_chat.do_scroll then
+                    imgui.SetScrollHere(1.0)
+                    dept_chat.do_scroll = false
+                end
+            else
             for idx, m in ipairs(rlog.messages) do
                 local passStaff = (not rlog.only_staff.v) or m.isStaff
                 local passIc    = (not rlog.only_ic.v) or (not m.isOoc)
@@ -11732,6 +11935,7 @@ function rlog.drawTab(t)
                 imgui.SetScrollHere(1.0)
                 rlog.do_scroll = false
             end
+            end
 
         imgui.EndChild()
         imgui.PopStyleVar()
@@ -11744,7 +11948,8 @@ function rlog.drawTab(t)
         imgui.PushStyleColor(imgui.Col.Border, cardBorder)
         imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8.0)
         imgui.BeginChild("##rlog_send_bar", imgui.ImVec2(leftW, 38), true)
-            imgui.PushItemWidth(leftW - 210)
+            local isDeptMode = (dept_chat.mode ~= "radio")
+            imgui.PushItemWidth(leftW - (isDeptMode and 140 or 210))
             local enterPressed = imgui.InputText("##rlog_input_msg", rlog.chat_input_buf, imgui.InputTextFlags.EnterReturnsTrue)
             imgui.PopItemWidth()
 
@@ -11756,19 +11961,36 @@ function rlog.drawTab(t)
                 end
             end
 
-            if enterPressed then sendToRadio("/rc") end
+            local function sendToDept()
+                local rawU8 = rlog.chat_input_buf.v:gsub("^%s+", ""):gsub("%s+$", "")
+                if rawU8 ~= "" then
+                    dept_chat.send(dept_chat.mode, rawU8)
+                    rlog.chat_input_buf.v = ""
+                end
+            end
+
+            if enterPressed then
+                if isDeptMode then sendToDept() else sendToRadio("/rc") end
+            end
 
             imgui.SameLine(0, 6)
             imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.62, 0.35, 1.0))
             imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.28, 0.72, 0.44, 1.0))
-            if imgui.Button(fa.ICON_PAPER_PLANE .. u8" В /rc##rlog_btn_r", imgui.ImVec2(88, 24)) then
-                sendToRadio("/rc")
-            end
-            imgui.PopStyleColor(2)
+            if isDeptMode then
+                if imgui.Button(fa.ICON_PAPER_PLANE .. u8" Отправить##rlog_btn_dept", imgui.ImVec2(118, 24)) then
+                    sendToDept()
+                end
+                imgui.PopStyleColor(2)
+            else
+                if imgui.Button(fa.ICON_PAPER_PLANE .. u8" В /rc##rlog_btn_r", imgui.ImVec2(88, 24)) then
+                    sendToRadio("/rc")
+                end
+                imgui.PopStyleColor(2)
 
-            imgui.SameLine(0, 6)
-            if imgui.Button(fa.ICON_COMMENT_O .. u8" В /rc!##rlog_btn_rc", imgui.ImVec2(88, 24)) then
-                sendToRadio("/rc!")
+                imgui.SameLine(0, 6)
+                if imgui.Button(fa.ICON_COMMENT_O .. u8" В /rc!##rlog_btn_rc", imgui.ImVec2(88, 24)) then
+                    sendToRadio("/rc!")
+                end
             end
         imgui.EndChild()
         imgui.PopStyleVar()
@@ -11883,7 +12105,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 3.7")
+        imgui.TextColored(t.textDim, u8 "•  Версия 3.8")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -12146,6 +12368,7 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             else
                 local cCode = (ad_pending_cities and ad_pending_cities[ad_pending_city_pos]) or ""
                 if logAdControl then logAdControl("sent", cCode, ad_pending_text, nil) end
+                ad_last_manual_sent = { city = cCode, text = ad_pending_text, ts = os.time() }
                 ad_awaiting_next_city = true
                 ad_next_city_at = os.time() + 3
             end
@@ -12162,6 +12385,9 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             or dialogId == 3412
             or (dialogId == 45 and cleanText:find("Ваше объявление")) then
             sampSendDialogResponse(dialogId, 1, 0, "")
+            if (cleanText:find("без модерации") or cleanTitle:find("без модерации")) and ad_task_runner and ad_task_runner.active and ad_task_runner.state == "waiting_publish" then
+                onTaskAdPublished()
+            end
             advanceAfterNewsPopup()
             return false
         end
@@ -12176,6 +12402,9 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             or dialogId == 3412
             or (dialogId == 45 and cleanText:find("Ваше объявление")) then
             sampSendDialogResponse(dialogId, 1, 0, "")
+            if (cleanText:find("без модерации") or cleanTitle:find("без модерации")) and ad_task_runner and ad_task_runner.active and ad_task_runner.state == "waiting_publish" then
+                onTaskAdPublished()
+            end
             if ad_awaiting_next_city then
                 advanceAfterNewsPopup()
             end
@@ -12324,6 +12553,18 @@ sampev.onServerMessage = function(color, text)
                 saveSettings()
             end
             showToast("Телефон выключен — отправка объявлений невозможна. Автоотправка остановлена.")
+        end
+    end
+
+    if (not ad_task_runner or not ad_task_runner.active) and ad_last_manual_sent and (os.time() - (ad_last_manual_sent.ts or 0) <= 300) then
+        local cleanPub = text:gsub("{%x%x%x%x%x%x}", "")
+        if cleanPub:find("допущено к публикации модератором", 1, true)
+            or cleanPub:find("Ваше объявление опубликовано", 1, true)
+            or cleanPub:find("объявление было опубликовано", 1, true) then
+            if logAdControl then
+                logAdControl("published", ad_last_manual_sent.city, ad_last_manual_sent.text, nil)
+            end
+            ad_last_manual_sent = nil
         end
     end
 
@@ -14935,11 +15176,20 @@ function main()
         wait(200)
         fetchAdTasks(true)
 
+        local bgTick = 0
         while true do
-            wait(60000)
-            fetchAdRestrictions(false)
-            fetchAdTasks(false)
-            if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(false) end
+            wait(15000)
+            bgTick = bgTick + 1
+            if chat_notifications_enabled and chat_notifications_enabled.v and dept_chat and dept_chat.fetch then
+                if hasAccess("advertising") or isDevNick() or canManageHrAccess() then dept_chat.fetch("advertising", true) end
+                if hasAccess("actors") or isDevNick() then dept_chat.fetch("actors", true) end
+                if hasAccess("photographers") or isDevNick() then dept_chat.fetch("photographers", true) end
+            end
+            if bgTick % 4 == 0 then
+                fetchAdRestrictions(false)
+                fetchAdTasks(false)
+                if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(false) end
+            end
         end
     end)
 
