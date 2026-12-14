@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 4.0
+--  Актуальная версия: 4.1
 -- =========================
 
 imgui = require 'imgui'
@@ -226,7 +226,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.0"
+SCRIPT_VERSION = "4.1"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -12973,9 +12973,7 @@ function imgui.OnDrawFrame()
     local t = getTheme()
     local sw, sh = getScreenResolution()
     imgui.SetNextWindowPos(imgui.ImVec2(sw / 2, sh / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
-    local winW = math.floor(math.min(sw - 40, math.max(1060, math.min(sw * 0.74, 1520))))
-    local winH = math.floor(math.min(sh - 40, math.max(580, math.min(sh * 0.76, 880))))
-    imgui.SetNextWindowSize(imgui.ImVec2(winW, winH), imgui.Cond.Always)
+    imgui.SetNextWindowSize(imgui.ImVec2(1060, 580), imgui.Cond.Always)
 
     pushThemeColors()
     pushThemeRounding()
@@ -12985,7 +12983,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.0")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.1")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
