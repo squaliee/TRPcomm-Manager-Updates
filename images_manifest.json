@@ -1,6 +1,9 @@
 {
     "base_url":  "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/",
     "files":  [
+                  "cities/af.png",
+                  "cities/rc.png",
+                  "cities/us.png",
                   "skins/skin_0.png",
                   "skins/skin_1.png",
                   "skins/skin_10.png",
