@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 4.1
+--  Актуальная версия: 4.2
 -- =========================
 
 imgui = require 'imgui'
@@ -226,7 +226,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.1"
+SCRIPT_VERSION = "4.2"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -2820,6 +2820,8 @@ function logAdControl(status, cityCode, textCp1251, taskObj)
         nick = safeU8(nick),
         task_id = taskObj and tostring(taskObj.id or "") or "manual",
         task_title = taskObj and tostring(taskObj.title or "") or u8"Ручная / Очередь",
+        salary_tier = taskObj and tostring(taskObj.salary_tier or "") or "",
+        salary_group = taskObj and tostring(taskObj.salary_group or "") or "",
         text = safeU8(textCp1251 or ""),
         city = tostring(cityCode or ""):upper(),
         status = tostring(status or "sent"),
@@ -2844,6 +2846,100 @@ function logAdControl(status, cityCode, textCp1251, taskObj)
         local msg = "[TRPcomm GAS] Ошибка отправки лога: " .. tostring(err)
         print(msg)
         sampAddChatMessage("{FF6B6B}" .. msg, -1)
+    end)
+end
+
+salary_eligible_items   = {}
+salary_eligible_loading = false
+salary_submitting_key   = nil
+
+function urlEncode(str)
+    str = tostring(str or "")
+    str = str:gsub("\n", "\r\n")
+    str = str:gsub("([^%w%-_%.~])", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end)
+    return str
+end
+
+function fetchSalaryEligible()
+    if salary_eligible_loading then return end
+    local url = getEffectiveControlUrl()
+    if url == "" then return end
+    local nick = clientName or ""
+    if nick == "" then return end
+    salary_eligible_loading = true
+    performHttpGet(url .. "?action=salary_eligible&nick=" .. urlEncode(nick) .. "&cb=" .. os.time(), { timeout = 10 }, function(resp)
+        salary_eligible_loading = false
+        if resp and resp.status_code == 200 then
+            local ok_j, data = pcall(cjson.decode, resp.text or "")
+            if ok_j and type(data) == "table" and type(data.items) == "table" then
+                salary_eligible_items = data.items
+                salary_notified_thresholds = salary_notified_thresholds or {}
+                for _, it in ipairs(data.items) do
+                    local stLow = tostring(it.sheet_status or ""):lower()
+                    local isDone = (it.sheet_status ~= "" and stLow ~= "ожидание")
+                    if not isDone then
+                        local k = tostring(it.date_msk or "") .. "|" .. tostring(it.group or "") .. "|" .. tostring(it.payout or "")
+                        if not salary_notified_thresholds[k] then
+                            salary_notified_thresholds[k] = true
+                            showToast(string.format("Порог ЗП (%s): %s! Подайте в Аналитике", tostring(it.payout or ""), safeU8Decode(it.group or "")))
+                        end
+                    end
+                end
+            end
+        end
+    end, function()
+        salary_eligible_loading = false
+    end)
+end
+
+function submitSalaryRequest(item, isTest)
+    local url = getEffectiveControlUrl()
+    if url == "" then
+        showToast("URL Google Apps Script не задан!")
+        return
+    end
+    local mskNow = os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0)
+    local d = os.date("!*t", mskNow)
+    local todayStr = string.format("%02d.%02d.%04d", d.day, d.month, d.year)
+
+    local reqKey = isTest and "dev_test" or (tostring(item.date_msk or "") .. "|" .. tostring(item.group or ""))
+    salary_submitting_key = reqKey
+
+    local payload = cjson.encode({
+        action       = "salary_submit",
+        nick         = isTest and "Lee_Wise" or safeU8(clientName or "Unknown"),
+        date_msk     = isTest and todayStr or tostring(item.date_msk or todayStr),
+        task_title   = isTest and u8"Тест Набор TRPcomm" or tostring(item.task_title or item.group or ""),
+        salary_tier  = isTest and "trpcomm" or tostring(item.tier or "trpcomm"),
+        salary_group = isTest and u8"Набор TRPcomm" or tostring(item.group or ""),
+        is_test      = (isTest == true),
+        test_count   = isTest and 100 or nil,
+    })
+
+    showToast(isTest and "Отправка тестовой заявки на ЗП..." or "Отправка заявки на зарплату...")
+    performHttpPost(url, {
+        headers = { ["Content-Type"] = "application/json" },
+        data = payload,
+        allow_redirects = false,
+        timeout = 12
+    }, function(resp)
+        salary_submitting_key = nil
+        local code = resp and tonumber(resp.status_code) or 0
+        if code >= 400 or code == 0 then
+            showToast("Ошибка отправки заявки на ЗП (" .. tostring(code) .. ")")
+            return
+        end
+        local msg = isTest
+            and "Тестовая заявка на ЗП отправлена (100.000$)!"
+            or string.format("Заявка на ЗП отправлена: %s (%s)", safeU8Decode(item.group or ""), tostring(item.payout or ""))
+        showToast(msg)
+        sampAddChatMessage("{35E075}[TRPcomm ЗП] {FFFFFF}" .. msg, -1)
+        fetchSalaryEligible()
+    end, function(err)
+        salary_submitting_key = nil
+        showToast("Сетевая ошибка при подаче на ЗП")
     end)
 end
 
@@ -3000,6 +3096,8 @@ function stopAdTask(reasonCp1251)
     ad_task_runner.next_action_at = 0
     ad_task_runner.wait_schedule_notified = false
     ad_task_runner.last_pub_at = 0
+    ad_task_runner.last_nick_pub_at = 0
+    ad_task_runner.last_mod_pub_at = 0
     ad_task_runner.queue_retry_streak = 0
     if ad_pending and ad_pending_source == "task" then
         ad_pending = false
@@ -3082,6 +3180,8 @@ function startAllAutoTasks(selectedCitiesMap)
     ad_task_runner.session_rejected = 0
     ad_task_runner.wait_schedule_notified = false
     ad_task_runner.last_pub_at = 0
+    ad_task_runner.last_nick_pub_at = 0
+    ad_task_runner.last_mod_pub_at = 0
     ad_task_runner.queue_retry_streak = 0
 
     local cur = findCurrentScheduledTask()
@@ -3111,6 +3211,8 @@ function sendTaskNextCity()
                     ad_task_runner.city_idx = 0
                     ad_task_runner.wait_schedule_notified = false
     ad_task_runner.last_pub_at = 0
+    ad_task_runner.last_nick_pub_at = 0
+    ad_task_runner.last_mod_pub_at = 0
     ad_task_runner.queue_retry_streak = 0
                     showToast("Авто-переключение: " .. safeU8Decode(nextTsk.title or ""))
                     sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Авто-переключение на задачу: {5B85C4}' .. safeU8Decode(nextTsk.title or "") .. '{FFFFFF}.', -1)
@@ -3148,6 +3250,8 @@ function sendTaskNextCity()
     end
     ad_task_runner.wait_schedule_notified = false
     ad_task_runner.last_pub_at = 0
+    ad_task_runner.last_nick_pub_at = 0
+    ad_task_runner.last_mod_pub_at = 0
     ad_task_runner.queue_retry_streak = 0
 
     ad_task_runner.city_idx = (ad_task_runner.city_idx % #runCities) + 1
@@ -3223,6 +3327,8 @@ function startAdTask(task, selectedCitiesMap)
     ad_task_runner.session_rejected = 0
     ad_task_runner.wait_schedule_notified = false
     ad_task_runner.last_pub_at = 0
+    ad_task_runner.last_nick_pub_at = 0
+    ad_task_runner.last_mod_pub_at = 0
     ad_task_runner.queue_retry_streak = 0
     showToast("Задача запущена!")
     sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Запущена задача: {5B85C4}' .. safeU8Decode(task.title or "") .. '{FFFFFF} (' .. formatCitiesLabel(task.cities) .. ').', -1)
@@ -3250,10 +3356,9 @@ function onTaskAdQueuedInCity()
     incrementTaskTextStat(ad_task_runner.current_text_cp, "sent")
 end
 
-function onTaskAdPublished()
+function onTaskAdPublished(pubSource)
     if not ad_task_runner.active then return end
     local now = os.time()
-    if (now - (ad_task_runner.last_pub_at or 0)) < 3 then return end
     ad_task_runner.last_pub_at = now
     ad_task_runner.queue_retry_streak = 0
 
@@ -3272,6 +3377,10 @@ function onTaskAdPublished()
     showToast("Объява прошла в " .. tostring(ad_task_runner.current_city):upper() .. "!")
     logAdControl("published", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
     incrementTaskTextStat(ad_task_runner.current_text_cp, "published")
+    local sp = ad_task_runner.session_published or 0
+    if sp == 25 or sp == 50 or sp == 75 or sp == 100 or (sp > 25 and sp % 25 == 0) then
+        fetchSalaryEligible()
+    end
 end
 
 function onTaskAdRejected()
@@ -3373,6 +3482,25 @@ function openTaskModal(task)
         ad_task_cancel_sec.v   = tonumber(task.cancel_timeout_sec) or 30
         ad_task_enabled.v      = (task.enabled ~= false)
         ad_task_strict_cities.v = (task.strict_cities == true)
+        ad_task_salary_tier_idx = ad_task_salary_tier_idx or imgui.ImInt(0)
+        ad_task_salary_group_buf = ad_task_salary_group_buf or imgui.ImBuffer("", 96)
+        local stRaw = tostring(task.salary_tier or "")
+        if stRaw == "none" then
+            ad_task_salary_tier_idx.v = 2
+        elseif stRaw == "event" then
+            ad_task_salary_tier_idx.v = 1
+        elseif stRaw == "trpcomm" then
+            ad_task_salary_tier_idx.v = 0
+        else
+            local ttl = tostring(task.title or "")
+            if ttl:find(u8"Набор", 1, true) or ttl:find(u8"набор", 1, true) then
+                ad_task_salary_tier_idx.v = 0
+            else
+                ad_task_salary_tier_idx.v = 1
+            end
+        end
+        local defGrp = (ad_task_salary_tier_idx.v == 0) and u8"Набор TRPcomm" or tostring(task.title or "")
+        ad_task_salary_group_buf.v = (task.salary_group and task.salary_group ~= "") and tostring(task.salary_group) or defGrp
     else
         ad_task_edit_id = nil
         ad_task_title_buf.v = ""
@@ -3390,6 +3518,10 @@ function openTaskModal(task)
         ad_task_cancel_sec.v   = 30
         ad_task_enabled.v      = true
         ad_task_strict_cities.v = false
+        ad_task_salary_tier_idx = ad_task_salary_tier_idx or imgui.ImInt(0)
+        ad_task_salary_group_buf = ad_task_salary_group_buf or imgui.ImBuffer("", 96)
+        ad_task_salary_tier_idx.v = 0
+        ad_task_salary_group_buf.v = u8"Набор TRPcomm"
     end
     ad_task_modal_open = true
 end
@@ -3401,7 +3533,7 @@ function drawAdTaskModal(t)
         ad_task_variants = { { buf = imgui.ImBuffer("", AD_TEXT_BUFFER_SIZE), weight = imgui.ImInt(50) } }
     end
     local varListH = math.min(182, math.max(46, #ad_task_variants * 32 + 16))
-    imgui.SetNextWindowSize(imgui.ImVec2(780, 358 + varListH), imgui.Cond.Always)
+    imgui.SetNextWindowSize(imgui.ImVec2(780, 394 + varListH), imgui.Cond.Always)
     if imgui.BeginPopupModal(u8"##ad_task_modal", nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar) then
         local hdr = ad_task_edit_id and u8"РЕДАКТИРОВАНИЕ ЗАДАЧИ" or u8"НОВАЯ ЗАДАЧА ДЛЯ РЕКЛАМЩИКОВ"
         imgui.TextColored(t.accent, fa.ICON_TASKS .. "  " .. hdr)
@@ -3489,7 +3621,7 @@ function drawAdTaskModal(t)
         imgui.Spacing()
 
         -- Блок 3: 2 карточки рядом (Расписание/Тайминги + Города/Статус)
-        local leftCardW, rightCardW, cardH = 445, 309, 140
+        local leftCardW, rightCardW, cardH = 445, 309, 176
         imgui.BeginGroup()
         imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.50))
         imgui.BeginChild("##tm_sched", imgui.ImVec2(leftCardW, cardH), true, imgui.WindowFlags.NoScrollbar)
@@ -3532,6 +3664,40 @@ function drawAdTaskModal(t)
                 imgui.SameLine(0, 4)
             end
             if ad_task_interval_min.v < 1 then ad_task_interval_min.v = 1 end
+
+            ad_task_salary_tier_idx = ad_task_salary_tier_idx or imgui.ImInt(0)
+            ad_task_salary_group_buf = ad_task_salary_group_buf or imgui.ImBuffer(u8"Набор TRPcomm", 96)
+
+            imgui.NewLine()
+            imgui.AlignTextToFramePadding()
+            imgui.TextColored(t.textDim, u8"Авто-ЗП:")
+            imgui.SameLine(105)
+            imgui.PushItemWidth(-1)
+            local tierItems = {
+                u8"Набор TRPcomm (25к–100к)",
+                u8"Ивент (50к–200к)",
+                u8"Выкл (без авто-ЗП)"
+            }
+            if imgui.Combo("##t_sal_tier", ad_task_salary_tier_idx, tierItems) then
+                if ad_task_salary_tier_idx.v == 0 and ad_task_salary_group_buf.v == "" then
+                    ad_task_salary_group_buf.v = u8"Набор TRPcomm"
+                elseif ad_task_salary_tier_idx.v == 1 and ad_task_salary_group_buf.v == u8"Набор TRPcomm" then
+                    ad_task_salary_group_buf.v = ad_task_title_buf.v
+                end
+            end
+            imgui.PopItemWidth()
+
+            if ad_task_salary_tier_idx.v ~= 2 then
+                imgui.AlignTextToFramePadding()
+                imgui.TextColored(t.textDim, u8"Группа ЗП:")
+                imgui.SameLine(105)
+                imgui.PushItemWidth(-1)
+                imgui.InputText("##t_sal_grp", ad_task_salary_group_buf)
+                imgui.PopItemWidth()
+                if imgui.IsItemHovered() then
+                    imgui.SetTooltip(u8"Задачи с одинаковой группой ЗП суммируются за день в одну заявку на листе «Зарплаты».\nНапример: «Набор TRPcomm» для всех 4 задач набора, или название ивента для 2 задач одного ивента.")
+                end
+            end
         imgui.EndChild()
         imgui.PopStyleColor()
         imgui.EndGroup()
@@ -3624,6 +3790,14 @@ function drawAdTaskModal(t)
                     cancel_timeout_sec = ad_task_cancel_sec.v,
                     enabled = ad_task_enabled.v,
                     strict_cities = ad_task_strict_cities.v,
+                    salary_tier = (ad_task_salary_tier_idx and ad_task_salary_tier_idx.v == 2) and "none"
+                        or ((ad_task_salary_tier_idx and ad_task_salary_tier_idx.v == 1) and "event" or "trpcomm"),
+                    salary_group = (function()
+                        local g = (ad_task_salary_group_buf and ad_task_salary_group_buf.v or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                        if g ~= "" then return g end
+                        if ad_task_salary_tier_idx and ad_task_salary_tier_idx.v == 0 then return u8"Набор TRPcomm" end
+                        return title
+                    end)(),
                     created_by = safeU8(clientName or "Curator"),
                     updated_at = os.time(),
                 }
@@ -6040,6 +6214,58 @@ local function getAdsStatsSummary()
 end
 
 local function drawAnalyticsListTab(t, periodData)
+    -- Блок подачи на зарплату по выполненным порогам (>= 25 AD)
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.55))
+    local salCardH = math.min(185, math.max(66, 42 + (#salary_eligible_items * 30)))
+    imgui.BeginChild("##an_salary_box", imgui.ImVec2(-1, salCardH), true)
+        imgui.AlignTextToFramePadding()
+        imgui.TextColored(t.accent, fa.ICON_MONEY .. u8" ВЫПЛАТЫ ПО ПОРОГАМ (ОТ 25 ОПУБЛ.)")
+        imgui.SameLine(imgui.GetWindowWidth() - 115)
+        if imgui.Button(fa.ICON_REFRESH .. u8" Обновить##sal_ref", imgui.ImVec2(98, 22)) then
+            fetchSalaryEligible()
+        end
+        imgui.Separator()
+
+        if salary_eligible_loading and #salary_eligible_items == 0 then
+            imgui.TextColored(t.textDim, u8"Загрузка выполненных порогов из таблицы...")
+        elseif #salary_eligible_items == 0 then
+            imgui.TextColored(t.textDim, u8"Пока нет выполненных порогов (нужно от 25 опубл. за день по группе задач).")
+        else
+            for si, sItem in ipairs(salary_eligible_items) do
+                imgui.PushID("sal_elig_" .. si)
+                local stLow = tostring(sItem.sheet_status or ""):lower()
+                local isDone = (sItem.sheet_status ~= "" and stLow ~= "ожидание")
+                local isSame = (sItem.sheet_status ~= "" and tostring(sItem.sheet_payout or "") == tostring(sItem.payout or "") and stLow == "ожидание"
+                    and tostring(sItem.sheet_ad or ""):find("AD " .. tostring(sItem.count or 0) .. " ", 1, true) ~= nil)
+
+                imgui.AlignTextToFramePadding()
+                imgui.TextColored(t.textDim, "[" .. tostring(sItem.short_date or sItem.date_msk or "") .. "]")
+                imgui.SameLine(0, 6)
+                imgui.TextColored(t.text, tostring(sItem.group or ""))
+                imgui.SameLine(0, 6)
+                imgui.TextColored(imgui.ImVec4(0.35, 0.90, 0.55, 1.0), string.format(u8"%d AD -> %s", tonumber(sItem.count) or 0, tostring(sItem.payout or "")))
+
+                imgui.SameLine(imgui.GetWindowWidth() - 185)
+                if isDone then
+                    imgui.TextColored(imgui.ImVec4(0.35, 0.90, 0.55, 1.0), fa.ICON_CHECK .. " " .. tostring(sItem.sheet_status))
+                elseif isSame then
+                    imgui.TextColored(t.accent, fa.ICON_CLOCK_O .. u8" В ожидании")
+                else
+                    local btnTxt = (stLow == "ожидание") and (fa.ICON_REFRESH .. u8" Обновить заявку") or (fa.ICON_PAPER_PLANE .. u8" Подать на зарплату")
+                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.62, 0.36, 0.95))
+                    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.28, 0.75, 0.45, 1.0))
+                    if imgui.Button(btnTxt, imgui.ImVec2(168, 22)) then
+                        submitSalaryRequest(sItem, false)
+                    end
+                    imgui.PopStyleColor(2)
+                end
+                imgui.PopID()
+            end
+        end
+    imgui.EndChild()
+    imgui.PopStyleColor()
+    imgui.Spacing()
+
     local combined = (periodData and periodData.combined) or getCombinedAdsStats()
     if #combined == 0 then
         imgui.TextColored(t.textDim, u8"За выбранный период объявлений не найдено.")
@@ -6767,6 +6993,7 @@ local function drawHRTab(t)
     end
     if imgui.Button(fa.ICON_PIE_CHART .. u8" Аналитика##hr_sub_analytics", imgui.ImVec2(130, 30)) then
         openTab("hr_analytics", u8"Аналитика")
+        fetchSalaryEligible()
     end
     imgui.PopStyleColor(isAnAct and 2 or 1)
     if canManageHrAccess() then
@@ -12983,7 +13210,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.1")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.2")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -13268,8 +13495,12 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             or dialogId == 3412
             or (dialogId == 45 and cleanText:find("Ваше объявление")) then
             sampSendDialogResponse(dialogId, 1, 0, "")
-            if (cleanText:find("без модерации") or cleanTitle:find("без модерации")) and ad_task_runner and ad_task_runner.active and ad_task_runner.state == "waiting_publish" then
-                onTaskAdPublished()
+            if cleanText:find("без модерации") or cleanTitle:find("без модерации") then
+                if ad_task_runner and ad_task_runner.active then
+                    onTaskAdPublished("nomod")
+                elseif ad_last_manual_sent and logAdControl then
+                    logAdControl("published", ad_last_manual_sent.city, ad_last_manual_sent.text, nil)
+                end
             end
             advanceAfterNewsPopup()
             return false
@@ -13285,8 +13516,12 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
             or dialogId == 3412
             or (dialogId == 45 and cleanText:find("Ваше объявление")) then
             sampSendDialogResponse(dialogId, 1, 0, "")
-            if (cleanText:find("без модерации") or cleanTitle:find("без модерации")) and ad_task_runner and ad_task_runner.active and ad_task_runner.state == "waiting_publish" then
-                onTaskAdPublished()
+            if cleanText:find("без модерации") or cleanTitle:find("без модерации") then
+                if ad_task_runner and ad_task_runner.active then
+                    onTaskAdPublished("nomod")
+                elseif ad_last_manual_sent and logAdControl then
+                    logAdControl("published", ad_last_manual_sent.city, ad_last_manual_sent.text, nil)
+                end
             end
             if ad_awaiting_next_city then
                 advanceAfterNewsPopup()
@@ -13367,28 +13602,11 @@ sampev.onServerMessage = function(color, text)
 
     if ad_task_runner and ad_task_runner.active then
         local cleanMsg = text:gsub("{%x%x%x%x%x%x}", "")
-        local myNickLow = clientName and clientName:lower() or ""
-        local isAdLine = (cleanMsg:find("[Реклама", 1, true) ~= nil)
-        local matchedByNick = isAdLine and myNickLow ~= "" and cleanMsg:lower():find(myNickLow, 1, true)
-        local matchedByText = false
-        if isAdLine and ad_task_runner.current_text_cp and ad_task_runner.current_text_cp ~= "" then
-            local cityTags = { ls = "US", sf = "AF", lv = "RC" }
-            local expectedTag = cityTags[tostring(ad_task_runner.current_city or ""):lower()]
-            local tagOk = (cleanMsg:find("[Реклама]", 1, true) ~= nil)
-                or (not expectedTag)
-                or (cleanMsg:find("[Реклама " .. expectedTag .. "]", 1, true) ~= nil)
-            if tagOk then
-                local probe = ad_task_runner.current_text_cp:sub(1, math.min(28, #ad_task_runner.current_text_cp))
-                if #probe >= 8 and cleanMsg:find(probe, 1, true) then
-                    matchedByText = true
-                end
-            end
-        end
-        if matchedByNick or matchedByText
+        local matchedByMod = cleanMsg:find("допущено к публикации модератором", 1, true)
             or cleanMsg:find("Ваше объявление опубликовано", 1, true)
             or cleanMsg:find("объявление было опубликовано", 1, true)
-            or cleanMsg:find("допущено к публикации модератором", 1, true) then
-            onTaskAdPublished()
+        if matchedByMod then
+            onTaskAdPublished("mod")
         elseif ad_task_runner.state == "waiting_publish" and (cleanMsg:find("отклонил", 1, true) or (cleanMsg:find("объявление", 1, true) and cleanMsg:find("отклонено", 1, true))) then
             onTaskAdRejected()
         end
@@ -13439,23 +13657,13 @@ sampev.onServerMessage = function(color, text)
         end
     end
 
-    if (not ad_task_runner or not ad_task_runner.active) and ad_last_manual_sent and (os.time() - (ad_last_manual_sent.ts or 0) <= 300) then
+    if (not ad_task_runner or not ad_task_runner.active) and ad_last_manual_sent and (os.time() - (ad_last_manual_sent.ts or 0) <= 600) then
         local cleanPub = text:gsub("{%x%x%x%x%x%x}", "")
-        local myNickLow = clientName and clientName:lower() or ""
-        local isAdLine = (cleanPub:find("[Реклама", 1, true) ~= nil)
-        local byNick = isAdLine and myNickLow ~= "" and (cleanPub:lower():find(myNickLow, 1, true) ~= nil)
-        local mProbe = tostring(ad_last_manual_sent.text or ""):sub(1, math.min(28, #tostring(ad_last_manual_sent.text or "")))
-        local byText = isAdLine and (#mProbe >= 8) and (cleanPub:find(mProbe, 1, true) ~= nil)
-        if byNick or byText
-            or cleanPub:find("допущено к публикации модератором", 1, true)
+        if cleanPub:find("допущено к публикации модератором", 1, true)
             or cleanPub:find("Ваше объявление опубликовано", 1, true)
             or cleanPub:find("объявление было опубликовано", 1, true) then
-            local nowSec = os.time()
-            if nowSec - (ad_last_manual_sent.last_pub_at or 0) >= 3 then
-                ad_last_manual_sent.last_pub_at = nowSec
-                if logAdControl then
-                    logAdControl("published", ad_last_manual_sent.city, ad_last_manual_sent.text, nil)
-                end
+            if logAdControl then
+                logAdControl("published", ad_last_manual_sent.city, ad_last_manual_sent.text, nil)
             end
         end
     end
@@ -16117,6 +16325,7 @@ function main()
                 fetchAdRestrictions(false)
                 fetchAdTasks(false)
                 if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(false) end
+                if hasAccess("advertising") or hasAccess("hr") then fetchSalaryEligible() end
             end
         end
     end)
