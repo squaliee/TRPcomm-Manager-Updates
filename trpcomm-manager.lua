@@ -1,6 +1,6 @@
 -- =========================
 --  TRPcomm MANAGER
---  Актуальная версия: 4.2
+--  Актуальная версия: 4.3
 -- =========================
 
 imgui = require 'imgui'
@@ -226,7 +226,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.2"
+SCRIPT_VERSION = "4.3"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -1174,6 +1174,8 @@ local defaultSettings = {
         rwave_overlay_size = "9",
         rwave_overlay_align = "0",
         qsms_enabled = "true",
+        ad_auto_start_on_login = "false",
+        ad_auto_salary_submit = "false",
         seasonal_theme = "true",
         ad_schedule_enabled = "false",
         ad_schedule_from_hour = "21",
@@ -1497,6 +1499,8 @@ rwave_overlay_font_buf = imgui.ImBuffer(tostring(mainIni.settings.rwave_overlay_
 rwave_overlay_size = imgui.ImInt(math.max(7, math.min(18, tonumber(mainIni.settings.rwave_overlay_size) or 9)))
 rwave_overlay_align = imgui.ImInt(math.max(0, math.min(2, tonumber(mainIni.settings.rwave_overlay_align) or 0)))
 qsms_enabled = imgui.ImBool(mainIni.settings.qsms_enabled == nil or boolFromSetting(mainIni.settings.qsms_enabled))
+ad_auto_start_on_login = imgui.ImBool(boolFromSetting(mainIni.settings.ad_auto_start_on_login))
+ad_auto_salary_submit = imgui.ImBool(boolFromSetting(mainIni.settings.ad_auto_salary_submit))
 
 local function deleteAllAcs(id)
     local bs = raknetNewBitStream()
@@ -1549,6 +1553,8 @@ local function saveSettings()
             rwave_overlay_size = tostring(rwave_overlay_size and rwave_overlay_size.v or 9),
             rwave_overlay_align = tostring(rwave_overlay_align and rwave_overlay_align.v or 0),
             qsms_enabled = tostring(qsms_enabled == nil or qsms_enabled.v),
+            ad_auto_start_on_login = tostring(ad_auto_start_on_login and ad_auto_start_on_login.v or false),
+            ad_auto_salary_submit = tostring(ad_auto_salary_submit and ad_auto_salary_submit.v or false),
             seasonal_theme = tostring(seasonal and seasonal.enabled and seasonal.enabled.v or false),
             ad_interval_minutes = tostring(ad_interval_minutes.v),
             ad_city_ls = tostring(ad_city_ls.v),
@@ -2804,6 +2810,74 @@ function formatCitiesLabel(cities)
 end
 
 -- ---------- Логирование в Google Apps Script ----------
+AD_LOG_BATCH_THRESHOLD = 25
+ad_log_batches = ad_log_batches or {}
+
+function flushAdControlBatch(batchKey)
+    local b = ad_log_batches[batchKey]
+    if not b then return end
+    if (b.p + b.s + b.c + b.r) <= 0 then
+        ad_log_batches[batchKey] = nil
+        return
+    end
+    local url = getEffectiveControlUrl()
+    if url == "" then return end
+
+    local citiesArr = {}
+    for cName, _ in pairs(b.cities) do
+        citiesArr[#citiesArr + 1] = cName
+    end
+    table.sort(citiesArr)
+
+    local payload = cjson.encode({
+        action       = "log_batch",
+        nick         = safeU8(clientName or "Unknown"),
+        task_id      = b.task_id,
+        task_title   = b.task_title,
+        salary_tier  = b.salary_tier,
+        salary_group = b.salary_group,
+        text         = b.last_text,
+        city         = table.concat(citiesArr, ", "),
+        counts       = { p = b.p, s = b.s, c = b.c, r = b.r },
+        ts           = os.time(),
+        time_msk     = b.time_msk,
+        date_msk     = b.date_msk,
+    })
+
+    local hadPub = (b.p > 0)
+    ad_log_batches[batchKey] = nil
+
+    performHttpPost(url, {
+        headers = { ["Content-Type"] = "application/json" },
+        data = payload,
+        allow_redirects = false,
+        timeout = 12
+    }, function(resp)
+        local code = resp and tonumber(resp.status_code) or 0
+        if code >= 400 or code == 0 then
+            local msg = string.format("[TRPcomm GAS] HTTP %d при записи пакета лога", code)
+            print(msg .. " body=" .. tostring(resp and resp.text or ""))
+            sampAddChatMessage("{FF6B6B}" .. msg, -1)
+        elseif hadPub then
+            fetchSalaryEligible()
+        end
+    end, function(err)
+        local msg = "[TRPcomm GAS] Ошибка отправки пакета лога: " .. tostring(err)
+        print(msg)
+        sampAddChatMessage("{FF6B6B}" .. msg, -1)
+    end)
+end
+
+function flushAllAdControlBatches()
+    local keys = {}
+    for k, _ in pairs(ad_log_batches) do
+        keys[#keys + 1] = k
+    end
+    for _, k in ipairs(keys) do
+        flushAdControlBatch(k)
+    end
+end
+
 function logAdControl(status, cityCode, textCp1251, taskObj)
     local url = getEffectiveControlUrl()
     if url == "" then return end
@@ -2814,39 +2888,41 @@ function logAdControl(status, cityCode, textCp1251, taskObj)
     local dateStr = string.format("%02d.%02d.%04d", d.day, d.month, d.year)
     local timeStr = string.format("%02d:%02d:%02d", st.hour, st.min, st.sec)
 
-    local nick = clientName or "Unknown"
-    local payload = cjson.encode({
-        action = "log",
-        nick = safeU8(nick),
-        task_id = taskObj and tostring(taskObj.id or "") or "manual",
-        task_title = taskObj and tostring(taskObj.title or "") or u8"Ручная / Очередь",
-        salary_tier = taskObj and tostring(taskObj.salary_tier or "") or "",
-        salary_group = taskObj and tostring(taskObj.salary_group or "") or "",
-        text = safeU8(textCp1251 or ""),
-        city = tostring(cityCode or ""):upper(),
-        status = tostring(status or "sent"),
-        ts = os.time(),
-        time_msk = timeStr,
-        date_msk = dateStr,
-    })
+    local tTitle = taskObj and tostring(taskObj.title or "") or u8"Ручная / Очередь"
+    local batchKey = dateStr .. "|" .. tTitle
+    local b = ad_log_batches[batchKey]
+    if not b then
+        b = {
+            p = 0, s = 0, c = 0, r = 0,
+            cities = {},
+            task_id      = taskObj and tostring(taskObj.id or "") or "manual",
+            task_title   = tTitle,
+            salary_tier  = taskObj and tostring(taskObj.salary_tier or "") or "",
+            salary_group = taskObj and tostring(taskObj.salary_group or "") or "",
+            last_text    = "",
+            date_msk     = dateStr,
+            time_msk     = timeStr,
+        }
+        ad_log_batches[batchKey] = b
+    end
 
-    performHttpPost(url, {
-        headers = { ["Content-Type"] = "application/json" },
-        data = payload,
-        allow_redirects = false,
-        timeout = 10
-    }, function(resp)
-        local code = resp and tonumber(resp.status_code) or 0
-        if code >= 400 or code == 0 then
-            local msg = string.format("[TRPcomm GAS] HTTP %d при записи лога", code)
-            print(msg .. " body=" .. tostring(resp and resp.text or ""))
-            sampAddChatMessage("{FF6B6B}" .. msg, -1)
-        end
-    end, function(err)
-        local msg = "[TRPcomm GAS] Ошибка отправки лога: " .. tostring(err)
-        print(msg)
-        sampAddChatMessage("{FF6B6B}" .. msg, -1)
-    end)
+    local cUp = tostring(cityCode or ""):upper()
+    if cUp ~= "" then b.cities[cUp] = true end
+    local txtU8 = safeU8(textCp1251 or "")
+    if txtU8 ~= "" then b.last_text = txtU8 end
+    b.date_msk = dateStr
+    b.time_msk = timeStr
+
+    local sType = tostring(status or "sent")
+    if sType == "published" then b.p = b.p + 1
+    elseif sType == "cancelled" then b.c = b.c + 1
+    elseif sType == "rejected" then b.r = b.r + 1
+    else b.s = b.s + 1 end
+
+    -- Отправляем в Google Таблицу только при достижении порога (каждые 25 опубликованных, либо 50 действий если 0 опубл.)
+    if b.p >= AD_LOG_BATCH_THRESHOLD or (b.p == 0 and (b.s + b.c + b.r) >= 50) then
+        flushAdControlBatch(batchKey)
+    end
 end
 
 salary_eligible_items   = {}
@@ -2880,10 +2956,21 @@ function fetchSalaryEligible()
                     local stLow = tostring(it.sheet_status or ""):lower()
                     local isDone = (it.sheet_status ~= "" and stLow ~= "ожидание")
                     if not isDone then
-                        local k = tostring(it.date_msk or "") .. "|" .. tostring(it.group or "") .. "|" .. tostring(it.payout or "")
-                        if not salary_notified_thresholds[k] then
-                            salary_notified_thresholds[k] = true
-                            showToast(string.format("Порог ЗП (%s): %s! Подайте в Аналитике", tostring(it.payout or ""), safeU8Decode(it.group or "")))
+                        local isSame = (it.sheet_status ~= "" and tostring(it.sheet_payout or "") == tostring(it.payout or "") and stLow == "ожидание"
+                            and tostring(it.sheet_ad or ""):find("AD " .. tostring(it.count or 0) .. " ", 1, true) ~= nil)
+                        if ad_auto_salary_submit and ad_auto_salary_submit.v and not isSame then
+                            salary_auto_submitted_keys = salary_auto_submitted_keys or {}
+                            local ak = tostring(it.date_msk or "") .. "|" .. tostring(it.group or "") .. "|" .. tostring(it.payout or "") .. "|" .. tostring(it.count or 0)
+                            if not salary_auto_submitted_keys[ak] then
+                                salary_auto_submitted_keys[ak] = true
+                                submitSalaryRequest(it, false)
+                            end
+                        else
+                            local k = tostring(it.date_msk or "") .. "|" .. tostring(it.group or "") .. "|" .. tostring(it.payout or "")
+                            if not salary_notified_thresholds[k] then
+                                salary_notified_thresholds[k] = true
+                                showToast(string.format("Порог ЗП (%s): %s! Подайте в Аналитике", tostring(it.payout or ""), safeU8Decode(it.group or "")))
+                            end
                         end
                     end
                 end
@@ -3089,6 +3176,7 @@ end
 
 -- ---------- Движок выполнения задачи (Task Runner) ----------
 function stopAdTask(reasonCp1251)
+    if flushAllAdControlBatches then flushAllAdControlBatches() end
     ad_task_runner.active = false
     ad_task_runner.auto_all = false
     ad_task_runner.state = "idle"
@@ -6903,6 +6991,26 @@ local function drawHRSettingsTab(t)
             saveSettings()
         end
         imgui.TextColored(t.textDim, u8"   Скрывает спам об отмене заявки на модерацию и занятой очереди во время работы задачи.")
+    imgui.EndChild()
+    imgui.PopStyleColor()
+
+    imgui.Spacing()
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(t.panelBg.x, t.panelBg.y, t.panelBg.z, 0.55))
+    imgui.BeginChild("##hr_auto_card", imgui.ImVec2(-1, 122), true)
+        imgui.TextColored(t.accent, fa.ICON_BOLT .. u8" Автоматизация задач и зарплаты")
+        imgui.Separator(); imgui.Spacing()
+
+        if imgui.Checkbox(u8"Автозапуск всех задач при входе в игру##hr_auto_start", ad_auto_start_on_login) then
+            saveSettings()
+            showToast(ad_auto_start_on_login.v and "Автозапуск задач при входе включён" or "Автозапуск задач при входе выключен")
+        end
+        imgui.TextColored(t.textDim, u8"   После входа в игру и загрузки задач автоматически запускает Авто-режим (LS, SF, LV).")
+        imgui.Spacing()
+
+        if imgui.Checkbox(u8"Автоматически подавать заявку на ЗП при достижении порога##hr_auto_sal", ad_auto_salary_submit) then
+            saveSettings()
+            showToast(ad_auto_salary_submit.v and "Автоподача на ЗП включена" or "Автоподача на ЗП выключена")
+        end
     imgui.EndChild()
     imgui.PopStyleColor()
 
@@ -13210,7 +13318,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.2")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.3")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -16311,6 +16419,17 @@ function main()
         fetchAdRestrictions(true)
         wait(200)
         fetchAdTasks(true)
+        if ad_auto_start_on_login and ad_auto_start_on_login.v and not ad_auto_started_once then
+            local waitT = 0
+            while (#(ad_tasks_data.tasks or {}) == 0) and waitT < 8000 do
+                wait(250)
+                waitT = waitT + 250
+            end
+            if (hasAccess("advertising") or hasAccess("hr")) and #(ad_tasks_data.tasks or {}) > 0 and not (ad_task_runner and ad_task_runner.active) then
+                ad_auto_started_once = true
+                startAllAutoTasks({ ls = true, sf = true, lv = true })
+            end
+        end
 
         local bgTick = 0
         while true do
