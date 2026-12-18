@@ -226,7 +226,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.3"
+SCRIPT_VERSION = "4.31"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -1067,6 +1067,196 @@ local themes = {
         accent     = imgui.ImVec4(1.00, 0.16, 0.30, 1.00),
         text       = imgui.ImVec4(1.00, 0.92, 0.94, 1.00),
         textDim    = imgui.ImVec4(0.76, 0.50, 0.56, 1.00),
+    },
+
+    -- 33. Белая (чёрный текст)
+    {
+        name       = u8"Белая (чёрный текст)",
+        windowBg   = imgui.ImVec4(0.95, 0.96, 0.98, 0.98),
+        titleBg    = imgui.ImVec4(0.80, 0.84, 0.90, 1.00),
+        panelBg    = imgui.ImVec4(0.89, 0.91, 0.94, 1.00),
+        button     = imgui.ImVec4(0.82, 0.85, 0.91, 1.00),
+        buttonHov  = imgui.ImVec4(0.74, 0.79, 0.88, 1.00),
+        buttonAct  = imgui.ImVec4(0.66, 0.72, 0.83, 1.00),
+        header     = imgui.ImVec4(0.80, 0.84, 0.90, 1.00),
+        headerHov  = imgui.ImVec4(0.72, 0.77, 0.86, 1.00),
+        headerAct  = imgui.ImVec4(0.64, 0.70, 0.81, 1.00),
+        frameBg    = imgui.ImVec4(0.84, 0.87, 0.92, 1.00),
+        border     = imgui.ImVec4(0.55, 0.60, 0.70, 0.60),
+        accent     = imgui.ImVec4(0.14, 0.42, 0.85, 1.00),
+        text       = imgui.ImVec4(0.06, 0.07, 0.09, 1.00),
+        textDim    = imgui.ImVec4(0.32, 0.36, 0.44, 1.00),
+    },
+
+    -- 34. Неоновая матрица
+    {
+        name       = u8"Неоновая матрица",
+        windowBg   = imgui.ImVec4(0.03, 0.04, 0.04, 0.98),
+        titleBg    = imgui.ImVec4(0.06, 0.24, 0.16, 1.00),
+        panelBg    = imgui.ImVec4(0.05, 0.08, 0.07, 1.00),
+        button     = imgui.ImVec4(0.07, 0.26, 0.18, 1.00),
+        buttonHov  = imgui.ImVec4(0.10, 0.38, 0.26, 1.00),
+        buttonAct  = imgui.ImVec4(0.04, 0.18, 0.12, 1.00),
+        header     = imgui.ImVec4(0.07, 0.26, 0.18, 1.00),
+        headerHov  = imgui.ImVec4(0.10, 0.38, 0.26, 1.00),
+        headerAct  = imgui.ImVec4(0.04, 0.18, 0.12, 1.00),
+        frameBg    = imgui.ImVec4(0.06, 0.11, 0.09, 1.00),
+        border     = imgui.ImVec4(0.00, 0.85, 0.52, 0.45),
+        accent     = imgui.ImVec4(0.00, 1.00, 0.62, 1.00),
+        text       = imgui.ImVec4(0.88, 1.00, 0.94, 1.00),
+        textDim    = imgui.ImVec4(0.42, 0.72, 0.58, 1.00),
+    },
+
+    -- 35. Закатная
+    {
+        name       = u8"Закатная",
+        windowBg   = imgui.ImVec4(0.08, 0.04, 0.07, 0.97),
+        titleBg    = imgui.ImVec4(0.42, 0.16, 0.20, 1.00),
+        panelBg    = imgui.ImVec4(0.12, 0.06, 0.10, 1.00),
+        button     = imgui.ImVec4(0.44, 0.18, 0.20, 1.00),
+        buttonHov  = imgui.ImVec4(0.58, 0.26, 0.24, 1.00),
+        buttonAct  = imgui.ImVec4(0.32, 0.12, 0.14, 1.00),
+        header     = imgui.ImVec4(0.44, 0.18, 0.20, 1.00),
+        headerHov  = imgui.ImVec4(0.58, 0.26, 0.24, 1.00),
+        headerAct  = imgui.ImVec4(0.32, 0.12, 0.14, 1.00),
+        frameBg    = imgui.ImVec4(0.16, 0.08, 0.12, 1.00),
+        border     = imgui.ImVec4(0.95, 0.44, 0.24, 0.45),
+        accent     = imgui.ImVec4(1.00, 0.46, 0.22, 1.00),
+        text       = imgui.ImVec4(1.00, 0.94, 0.90, 1.00),
+        textDim    = imgui.ImVec4(0.76, 0.56, 0.52, 1.00),
+    },
+
+    -- 36. Океанская бездна
+    {
+        name       = u8"Океанская бездна",
+        windowBg   = imgui.ImVec4(0.03, 0.06, 0.10, 0.98),
+        titleBg    = imgui.ImVec4(0.07, 0.28, 0.36, 1.00),
+        panelBg    = imgui.ImVec4(0.05, 0.10, 0.16, 1.00),
+        button     = imgui.ImVec4(0.08, 0.30, 0.38, 1.00),
+        buttonHov  = imgui.ImVec4(0.12, 0.42, 0.52, 1.00),
+        buttonAct  = imgui.ImVec4(0.05, 0.20, 0.26, 1.00),
+        header     = imgui.ImVec4(0.08, 0.30, 0.38, 1.00),
+        headerHov  = imgui.ImVec4(0.12, 0.42, 0.52, 1.00),
+        headerAct  = imgui.ImVec4(0.05, 0.20, 0.26, 1.00),
+        frameBg    = imgui.ImVec4(0.07, 0.13, 0.20, 1.00),
+        border     = imgui.ImVec4(0.14, 0.72, 0.76, 0.45),
+        accent     = imgui.ImVec4(0.12, 0.86, 0.88, 1.00),
+        text       = imgui.ImVec4(0.90, 0.97, 0.99, 1.00),
+        textDim    = imgui.ImVec4(0.48, 0.68, 0.74, 1.00),
+    },
+
+    -- 37. Графитовая (Discord)
+    {
+        name       = u8"Графитовая",
+        windowBg   = imgui.ImVec4(0.11, 0.12, 0.14, 0.98),
+        titleBg    = imgui.ImVec4(0.24, 0.27, 0.58, 1.00),
+        panelBg    = imgui.ImVec4(0.15, 0.16, 0.19, 1.00),
+        button     = imgui.ImVec4(0.22, 0.24, 0.30, 1.00),
+        buttonHov  = imgui.ImVec4(0.32, 0.36, 0.72, 1.00),
+        buttonAct  = imgui.ImVec4(0.18, 0.20, 0.46, 1.00),
+        header     = imgui.ImVec4(0.24, 0.27, 0.58, 1.00),
+        headerHov  = imgui.ImVec4(0.32, 0.36, 0.72, 1.00),
+        headerAct  = imgui.ImVec4(0.18, 0.20, 0.46, 1.00),
+        frameBg    = imgui.ImVec4(0.18, 0.19, 0.23, 1.00),
+        border     = imgui.ImVec4(0.36, 0.40, 0.85, 0.45),
+        accent     = imgui.ImVec4(0.35, 0.40, 0.95, 1.00),
+        text       = imgui.ImVec4(0.94, 0.95, 0.97, 1.00),
+        textDim    = imgui.ImVec4(0.58, 0.60, 0.66, 1.00),
+    },
+
+    -- 38. Хакерский янтарь
+    {
+        name       = u8"Хакерский янтарь",
+        windowBg   = imgui.ImVec4(0.05, 0.04, 0.02, 0.98),
+        titleBg    = imgui.ImVec4(0.42, 0.26, 0.03, 1.00),
+        panelBg    = imgui.ImVec4(0.09, 0.07, 0.03, 1.00),
+        button     = imgui.ImVec4(0.36, 0.22, 0.04, 1.00),
+        buttonHov  = imgui.ImVec4(0.50, 0.32, 0.06, 1.00),
+        buttonAct  = imgui.ImVec4(0.26, 0.16, 0.02, 1.00),
+        header     = imgui.ImVec4(0.36, 0.22, 0.04, 1.00),
+        headerHov  = imgui.ImVec4(0.50, 0.32, 0.06, 1.00),
+        headerAct  = imgui.ImVec4(0.26, 0.16, 0.02, 1.00),
+        frameBg    = imgui.ImVec4(0.12, 0.09, 0.04, 1.00),
+        border     = imgui.ImVec4(0.90, 0.60, 0.08, 0.45),
+        accent     = imgui.ImVec4(1.00, 0.68, 0.08, 1.00),
+        text       = imgui.ImVec4(1.00, 0.93, 0.78, 1.00),
+        textDim    = imgui.ImVec4(0.74, 0.58, 0.32, 1.00),
+    },
+
+    -- 39. Фисташковая
+    {
+        name       = u8"Фисташковая",
+        windowBg   = imgui.ImVec4(0.05, 0.07, 0.04, 0.97),
+        titleBg    = imgui.ImVec4(0.24, 0.38, 0.14, 1.00),
+        panelBg    = imgui.ImVec4(0.08, 0.11, 0.06, 1.00),
+        button     = imgui.ImVec4(0.24, 0.38, 0.14, 1.00),
+        buttonHov  = imgui.ImVec4(0.34, 0.52, 0.20, 1.00),
+        buttonAct  = imgui.ImVec4(0.16, 0.28, 0.10, 1.00),
+        header     = imgui.ImVec4(0.24, 0.38, 0.14, 1.00),
+        headerHov  = imgui.ImVec4(0.34, 0.52, 0.20, 1.00),
+        headerAct  = imgui.ImVec4(0.16, 0.28, 0.10, 1.00),
+        frameBg    = imgui.ImVec4(0.10, 0.14, 0.08, 1.00),
+        border     = imgui.ImVec4(0.52, 0.78, 0.30, 0.45),
+        accent     = imgui.ImVec4(0.58, 0.88, 0.36, 1.00),
+        text       = imgui.ImVec4(0.93, 0.97, 0.89, 1.00),
+        textDim    = imgui.ImVec4(0.58, 0.68, 0.48, 1.00),
+    },
+
+    -- 40. Индиго-ночь
+    {
+        name       = u8"Индиго-ночь",
+        windowBg   = imgui.ImVec4(0.05, 0.04, 0.11, 0.98),
+        titleBg    = imgui.ImVec4(0.26, 0.20, 0.56, 1.00),
+        panelBg    = imgui.ImVec4(0.08, 0.07, 0.16, 1.00),
+        button     = imgui.ImVec4(0.26, 0.20, 0.56, 1.00),
+        buttonHov  = imgui.ImVec4(0.36, 0.28, 0.72, 1.00),
+        buttonAct  = imgui.ImVec4(0.18, 0.14, 0.42, 1.00),
+        header     = imgui.ImVec4(0.26, 0.20, 0.56, 1.00),
+        headerHov  = imgui.ImVec4(0.36, 0.28, 0.72, 1.00),
+        headerAct  = imgui.ImVec4(0.18, 0.14, 0.42, 1.00),
+        frameBg    = imgui.ImVec4(0.11, 0.09, 0.20, 1.00),
+        border     = imgui.ImVec4(0.50, 0.42, 0.92, 0.45),
+        accent     = imgui.ImVec4(0.54, 0.44, 1.00, 1.00),
+        text       = imgui.ImVec4(0.93, 0.92, 1.00, 1.00),
+        textDim    = imgui.ImVec4(0.58, 0.56, 0.78, 1.00),
+    },
+
+    -- 41. Бронзовая
+    {
+        name       = u8"Бронзовая",
+        windowBg   = imgui.ImVec4(0.07, 0.05, 0.04, 0.97),
+        titleBg    = imgui.ImVec4(0.42, 0.26, 0.14, 1.00),
+        panelBg    = imgui.ImVec4(0.11, 0.08, 0.06, 1.00),
+        button     = imgui.ImVec4(0.38, 0.24, 0.13, 1.00),
+        buttonHov  = imgui.ImVec4(0.52, 0.34, 0.18, 1.00),
+        buttonAct  = imgui.ImVec4(0.28, 0.17, 0.09, 1.00),
+        header     = imgui.ImVec4(0.38, 0.24, 0.13, 1.00),
+        headerHov  = imgui.ImVec4(0.52, 0.34, 0.18, 1.00),
+        headerAct  = imgui.ImVec4(0.28, 0.17, 0.09, 1.00),
+        frameBg    = imgui.ImVec4(0.14, 0.10, 0.07, 1.00),
+        border     = imgui.ImVec4(0.78, 0.52, 0.28, 0.45),
+        accent     = imgui.ImVec4(0.84, 0.56, 0.30, 1.00),
+        text       = imgui.ImVec4(0.97, 0.93, 0.89, 1.00),
+        textDim    = imgui.ImVec4(0.70, 0.58, 0.48, 1.00),
+    },
+
+    -- 42. Розовый неон
+    {
+        name       = u8"Розовый неон",
+        windowBg   = imgui.ImVec4(0.06, 0.03, 0.06, 0.98),
+        titleBg    = imgui.ImVec4(0.50, 0.10, 0.34, 1.00),
+        panelBg    = imgui.ImVec4(0.10, 0.05, 0.09, 1.00),
+        button     = imgui.ImVec4(0.46, 0.10, 0.32, 1.00),
+        buttonHov  = imgui.ImVec4(0.64, 0.16, 0.44, 1.00),
+        buttonAct  = imgui.ImVec4(0.34, 0.06, 0.22, 1.00),
+        header     = imgui.ImVec4(0.46, 0.10, 0.32, 1.00),
+        headerHov  = imgui.ImVec4(0.64, 0.16, 0.44, 1.00),
+        headerAct  = imgui.ImVec4(0.34, 0.06, 0.22, 1.00),
+        frameBg    = imgui.ImVec4(0.14, 0.07, 0.12, 1.00),
+        border     = imgui.ImVec4(0.95, 0.22, 0.62, 0.45),
+        accent     = imgui.ImVec4(1.00, 0.24, 0.68, 1.00),
+        text       = imgui.ImVec4(1.00, 0.92, 0.97, 1.00),
+        textDim    = imgui.ImVec4(0.76, 0.52, 0.66, 1.00),
     }
 }
 currentThemeIdx = 1
@@ -1301,7 +1491,7 @@ function seasonal.initParticles(w, h)
             y = math.random() * h,
             vx = (math.random() - 0.5) * 18,
             vy = (season == "summer") and ((math.random() - 0.5) * 14) or (22 + math.random() * 28),
-            size = (season == "winter") and (1.5 + math.random() * 2.2) or (4.0 + math.random() * 4.0),
+            size = (season == "winter") and (3.2 + math.random() * 3.3) or (4.0 + math.random() * 4.0),
             alpha = 0.28 + math.random() * 0.42,
             phase = math.random() * 6.28,
             swayAmp = 10 + math.random() * 18,
@@ -1325,7 +1515,7 @@ function seasonal.initParticles(w, h)
     end
 end
 
-function seasonal.drawOverlay()
+function seasonal.drawOverlay(t)
     if not seasonal.enabled.v then return end
 
     local wp = imgui.GetWindowPos()
@@ -1339,43 +1529,10 @@ function seasonal.drawOverlay()
     local dt = imgui.GetIO().DeltaTime
     if dt <= 0 or dt > 0.05 then dt = 0.016 end
     local now = os.clock()
-    local dl = imgui.GetWindowDrawList()
     local season = seasonal.getSeason()
+    local isLightTheme = t and (((t.windowBg.x + t.windowBg.y + t.windowBg.z) / 3.0) > 0.5) or false
 
-    -- Зимой: праздничная переливающаяся гирлянда по верхнему краю окна
-    if season == "winter" then
-        local startX = wp.x + 14
-        local endX   = wp.x + ws.x - 14
-        local baseY  = wp.y + 4
-        local bulbCount = 26
-        local step = (endX - startX) / (bulbCount - 1)
-        local bulbColors = {
-            { 1.00, 0.30, 0.30 },
-            { 1.00, 0.80, 0.20 },
-            { 0.30, 0.85, 0.45 },
-            { 0.30, 0.72, 1.00 },
-            { 0.85, 0.40, 1.00 },
-        }
-        local wireCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.18, 0.22, 0.26, 0.65))
-        for i = 1, bulbCount do
-            local bx = startX + (i - 1) * step
-            local sag = math.sin((i - 1) * 0.65) * 2.5 + 3.0
-            local by = baseY + sag
-            if i < bulbCount then
-                local nbx = startX + i * step
-                local nby = baseY + math.sin(i * 0.65) * 2.5 + 3.0
-                dl:AddLine(imgui.ImVec2(bx, by - 2), imgui.ImVec2(nbx, nby - 2), wireCol, 1.2)
-            end
-            local c = bulbColors[((i - 1) % #bulbColors) + 1]
-            local pulse = 0.55 + 0.45 * math.sin(now * 2.6 + i * 0.85)
-            local glowCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(c[1], c[2], c[3], 0.20 * pulse))
-            local coreCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(c[1], c[2], c[3], 0.55 + 0.40 * pulse))
-            dl:AddCircleFilled(imgui.ImVec2(bx, by + 1), 6.5, glowCol, 12)
-            dl:AddCircleFilled(imgui.ImVec2(bx, by + 1), 2.5, coreCol, 10)
-        end
-    end
-
-    -- Анимация и отрисовка сезонных частиц
+    -- Обновляем физику частиц всегда, чтобы анимация была плавной
     for _, p in ipairs(seasonal.particles) do
         p.phase = p.phase + p.swayFreq * dt
         p.angle = p.angle + p.rotSpeed * dt
@@ -1394,35 +1551,120 @@ function seasonal.drawOverlay()
             end
             if p.x > ws.x - 6 then p.x = 8 elseif p.x < 6 then p.x = ws.x - 8 end
         end
+    end
 
-        local sx = wp.x + p.x
-        local sy = wp.y + p.y
+    -- Рисуем в последнем прозрачном child-окне с NoInputs и клип-ректом на всё окно,
+    -- чтобы частицы (снег, лепестки, светлячки, листья) шли поверх всех панелей меню
+    local pad = imgui.GetStyle().WindowPadding
+    local childW = math.max(10, ws.x - pad.x * 2 - 2)
+    local childH = math.max(10, ws.y - pad.y * 2 - 2)
+    local savedCur = imgui.GetCursorPos()
+    imgui.SetCursorPos(imgui.ImVec2(pad.x, pad.y))
+    imgui.PushStyleColor(imgui.Col.ChildWindowBg, imgui.ImVec4(0, 0, 0, 0))
+    imgui.PushStyleVar(imgui.StyleVar.WindowPadding, imgui.ImVec2(0, 0))
+    local overlayFlags = imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse + imgui.WindowFlags.NoInputs
+    if imgui.BeginChild("##trpcomm_seasonal_overlay", imgui.ImVec2(childW, childH), false, overlayFlags) then
+        local dl = imgui.GetWindowDrawList()
+        dl:PushClipRect(wp, imgui.ImVec2(wp.x + ws.x, wp.y + ws.y), false)
 
-        if sx > wp.x + 6 and sx < wp.x + ws.x - 6 and sy > wp.y + 8 and sy < wp.y + ws.y - 8 then
-            if season == "winter" then
-                local col = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(p.col[1], p.col[2], p.col[3], p.alpha))
-                dl:AddCircleFilled(imgui.ImVec2(sx, sy), p.size, col, 8)
-            elseif season == "summer" then
-                local glow = 0.45 + 0.55 * math.sin(now * 2.2 + p.phase)
-                local haloCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(p.col[1], p.col[2], p.col[3], p.alpha * 0.28 * glow))
-                local coreCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(p.col[1], p.col[2], p.col[3], (0.35 + 0.55 * glow) * p.alpha))
-                dl:AddCircleFilled(imgui.ImVec2(sx, sy), p.size * 2.8, haloCol, 12)
-                dl:AddCircleFilled(imgui.ImVec2(sx, sy), p.size * 0.9, coreCol, 8)
-            else
-                -- Осень (листья) и Весна (лепестки сакуры): изящный повёрнутый лепесток из двух треугольников
-                local ca, sa = math.cos(p.angle), math.sin(p.angle)
-                local len = p.size * 1.35
-                local wid = p.size * 0.55
-                local tip1 = imgui.ImVec2(sx + ca * len, sy + sa * len)
-                local tip2 = imgui.ImVec2(sx - ca * len, sy - sa * len)
-                local side1 = imgui.ImVec2(sx - sa * wid, sy + ca * wid)
-                local side2 = imgui.ImVec2(sx + sa * wid, sy - ca * wid)
-                local col = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(p.col[1], p.col[2], p.col[3], p.alpha))
-                dl:AddTriangleFilled(tip1, side1, tip2, col)
-                dl:AddTriangleFilled(tip1, tip2, side2, col)
+        -- Зимой: праздничная переливающаяся гирлянда по верхнему краю окна
+        if season == "winter" then
+            local startX = wp.x + 14
+            local endX   = wp.x + ws.x - 14
+            local baseY  = wp.y + 4
+            local bulbCount = 26
+            local step = (endX - startX) / (bulbCount - 1)
+            local bulbColors = {
+                { 1.00, 0.30, 0.30 },
+                { 1.00, 0.80, 0.20 },
+                { 0.30, 0.85, 0.45 },
+                { 0.30, 0.72, 1.00 },
+                { 0.85, 0.40, 1.00 },
+            }
+            local wireCol = imgui.ColorConvertFloat4ToU32(isLightTheme and imgui.ImVec4(0.35, 0.40, 0.48, 0.55) or imgui.ImVec4(0.18, 0.22, 0.26, 0.65))
+            for i = 1, bulbCount do
+                local bx = startX + (i - 1) * step
+                local sag = math.sin((i - 1) * 0.65) * 2.5 + 3.0
+                local by = baseY + sag
+                if i < bulbCount then
+                    local nbx = startX + i * step
+                    local nby = baseY + math.sin(i * 0.65) * 2.5 + 3.0
+                    dl:AddLine(imgui.ImVec2(bx, by - 2), imgui.ImVec2(nbx, nby - 2), wireCol, 1.2)
+                end
+                local c = bulbColors[((i - 1) % #bulbColors) + 1]
+                local pulse = 0.55 + 0.45 * math.sin(now * 2.6 + i * 0.85)
+                local glowCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(c[1], c[2], c[3], 0.20 * pulse))
+                local coreCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(c[1], c[2], c[3], 0.55 + 0.40 * pulse))
+                dl:AddCircleFilled(imgui.ImVec2(bx, by + 1), 6.5, glowCol, 12)
+                dl:AddCircleFilled(imgui.ImVec2(bx, by + 1), 2.5, coreCol, 10)
             end
         end
+
+        -- Отрисовка сезонных частиц поверх всего меню
+        for _, p in ipairs(seasonal.particles) do
+            local sx = wp.x + p.x
+            local sy = wp.y + p.y
+
+            if sx > wp.x + 6 and sx < wp.x + ws.x - 6 and sy > wp.y + 8 and sy < wp.y + ws.y - 8 then
+                if season == "winter" then
+                    local c = isLightTheme and { 0.42, 0.64, 0.92 } or p.col
+                    local a = isLightTheme and math.min(0.85, p.alpha + 0.15) or p.alpha
+                    local col = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(c[1], c[2], c[3], a))
+                    local r = p.size
+                    for k = 0, 2 do
+                        local ang = p.angle + k * 1.04719755 -- 60 deg
+                        local dx = math.cos(ang) * r
+                        local dy = math.sin(ang) * r
+                        dl:AddLine(imgui.ImVec2(sx - dx, sy - dy), imgui.ImVec2(sx + dx, sy + dy), col, 1.1)
+                        if r >= 4.5 then
+                            local bx, by = dx * 0.58, dy * 0.58
+                            local br = r * 0.34
+                            for sgn = -1, 1, 2 do
+                                local bang1 = ang + 0.62
+                                local bang2 = ang - 0.62
+                                dl:AddLine(
+                                    imgui.ImVec2(sx + sgn * bx, sy + sgn * by),
+                                    imgui.ImVec2(sx + sgn * (bx + math.cos(bang1) * br), sy + sgn * (by + math.sin(bang1) * br)),
+                                    col, 1.0
+                                )
+                                dl:AddLine(
+                                    imgui.ImVec2(sx + sgn * bx, sy + sgn * by),
+                                    imgui.ImVec2(sx + sgn * (bx + math.cos(bang2) * br), sy + sgn * (by + math.sin(bang2) * br)),
+                                    col, 1.0
+                                )
+                            end
+                        end
+                    end
+                elseif season == "summer" then
+                    local c = isLightTheme and { 0.92, 0.58, 0.06 } or p.col
+                    local glow = 0.45 + 0.55 * math.sin(now * 2.2 + p.phase)
+                    local haloCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(c[1], c[2], c[3], p.alpha * 0.28 * glow))
+                    local coreCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(c[1], c[2], c[3], (0.35 + 0.55 * glow) * p.alpha))
+                    dl:AddCircleFilled(imgui.ImVec2(sx, sy), p.size * 2.8, haloCol, 12)
+                    dl:AddCircleFilled(imgui.ImVec2(sx, sy), p.size * 0.9, coreCol, 8)
+                else
+                    -- Осень (листья) и Весна (лепестки сакуры): изящный повёрнутый лепесток из двух треугольников
+                    local ca, sa = math.cos(p.angle), math.sin(p.angle)
+                    local len = p.size * 1.35
+                    local wid = p.size * 0.55
+                    local tip1 = imgui.ImVec2(sx + ca * len, sy + sa * len)
+                    local tip2 = imgui.ImVec2(sx - ca * len, sy - sa * len)
+                    local side1 = imgui.ImVec2(sx - sa * wid, sy + ca * wid)
+                    local side2 = imgui.ImVec2(sx + sa * wid, sy - ca * wid)
+                    local a = isLightTheme and math.min(0.90, p.alpha + 0.15) or p.alpha
+                    local col = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(p.col[1], p.col[2], p.col[3], a))
+                    dl:AddTriangleFilled(tip1, side1, tip2, col)
+                    dl:AddTriangleFilled(tip1, tip2, side2, col)
+                end
+            end
+        end
+
+        dl:PopClipRect()
     end
+    imgui.EndChild()
+    imgui.PopStyleVar()
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(savedCur)
 end
 
 currentThemeIdx = tonumber(mainIni.settings.theme) or currentThemeIdx
@@ -2810,7 +3052,7 @@ function formatCitiesLabel(cities)
 end
 
 -- ---------- Логирование в Google Apps Script ----------
-AD_LOG_BATCH_THRESHOLD = 25
+AD_LOG_BATCH_THRESHOLD = 1
 ad_log_batches = ad_log_batches or {}
 
 function flushAdControlBatch(batchKey)
@@ -2919,10 +3161,8 @@ function logAdControl(status, cityCode, textCp1251, taskObj)
     elseif sType == "rejected" then b.r = b.r + 1
     else b.s = b.s + 1 end
 
-    -- Отправляем в Google Таблицу только при достижении порога (каждые 25 опубликованных, либо 50 действий если 0 опубл.)
-    if b.p >= AD_LOG_BATCH_THRESHOLD or (b.p == 0 and (b.s + b.c + b.r) >= 50) then
-        flushAdControlBatch(batchKey)
-    end
+    -- Отправляем сразу при каждом действии (в промежуточную таблицу статистики)
+    flushAdControlBatch(batchKey)
 end
 
 salary_eligible_items   = {}
@@ -2952,13 +3192,19 @@ function fetchSalaryEligible()
             if ok_j and type(data) == "table" and type(data.items) == "table" then
                 salary_eligible_items = data.items
                 salary_notified_thresholds = salary_notified_thresholds or {}
+                local mskNow = os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0)
+                local dNow = os.date("!*t", mskNow)
+                local todayStr = string.format("%02d.%02d.%04d", dNow.day, dNow.month, dNow.year)
                 for _, it in ipairs(data.items) do
-                    local stLow = tostring(it.sheet_status or ""):lower()
-                    local isDone = (it.sheet_status ~= "" and stLow ~= "ожидание")
-                    if not isDone then
-                        local isSame = (it.sheet_status ~= "" and tostring(it.sheet_payout or "") == tostring(it.payout or "") and stLow == "ожидание"
-                            and tostring(it.sheet_ad or ""):find("AD " .. tostring(it.count or 0) .. " ", 1, true) ~= nil)
-                        if ad_auto_salary_submit and ad_auto_salary_submit.v and not isSame then
+                    local stU8 = tostring(it.sheet_status or "")
+                    local isPending = (it.is_pending == true) or (stU8 == u8"Ожидание" or stU8 == u8"ожидание")
+                    local isDone    = (it.is_done == true) or (stU8 ~= "" and not isPending)
+                    local isSame    = (it.is_same == true) or (isPending and tostring(it.sheet_payout or "") == tostring(it.payout or "")
+                        and (tostring(it.sheet_ad or ""):find("AD " .. tostring(it.count or 0) .. " ", 1, true) ~= nil
+                          or tostring(it.sheet_ad or ""):find("AD " .. tostring(it.count or 0) .. ")", 1, true) ~= nil))
+                    local isTodayItem = (tostring(it.date_msk or "") == todayStr)
+                    if not isDone and not isSame and isTodayItem then
+                        if ad_auto_salary_submit and ad_auto_salary_submit.v then
                             salary_auto_submitted_keys = salary_auto_submitted_keys or {}
                             local ak = tostring(it.date_msk or "") .. "|" .. tostring(it.group or "") .. "|" .. tostring(it.payout or "") .. "|" .. tostring(it.count or 0)
                             if not salary_auto_submitted_keys[ak] then
@@ -6015,9 +6261,11 @@ local function drawHRCalendarTab(t)
     local mskToday = os.date("!*t", os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0))
     local todayY, todayMo, todayD = mskToday.year, mskToday.month, mskToday.day
 
+    local isLightTheme = ((t.windowBg.x + t.windowBg.y + t.windowBg.z) / 3.0) > 0.5
+
     -- ---------- Шапка: навигация + месяц + легенда ----------
-    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.15, 0.20, 0.30, 0.90))
-    imgui.PushStyleColor(imgui.Col.ButtonHovered, t.accent)
+    imgui.PushStyleColor(imgui.Col.Button, isLightTheme and t.button or imgui.ImVec4(0.15, 0.20, 0.30, 0.90))
+    imgui.PushStyleColor(imgui.Col.ButtonHovered, isLightTheme and (t.buttonHover or t.accent) or t.accent)
     if imgui.Button(fa.ICON_ARROW_LEFT .. "##cal_prev", imgui.ImVec2(32, 28)) then
         calendar_view_month = calendar_view_month - 1
         if calendar_view_month < 1 then calendar_view_month = 12; calendar_view_year = calendar_view_year - 1 end
@@ -6083,11 +6331,17 @@ local function drawHRCalendarTab(t)
         if col > 1 then imgui.SameLine(0, CAL_GAP) end
         local isWeekend = (col >= 6)
         local wp = imgui.GetCursorScreenPos()
+        local wkBg = isLightTheme
+            and (isWeekend and imgui.ImVec4(0.94, 0.85, 0.87, 0.95) or imgui.ImVec4(0.85, 0.88, 0.93, 0.95))
+            or  (isWeekend and imgui.ImVec4(0.24, 0.14, 0.18, 0.55) or imgui.ImVec4(0.13, 0.17, 0.26, 0.65))
+        local wkText = isLightTheme
+            and (isWeekend and imgui.ImVec4(0.75, 0.20, 0.26, 1.0) or t.textDim)
+            or  (isWeekend and imgui.ImVec4(0.95, 0.55, 0.60, 0.95) or t.textDim)
         dl:AddRectFilled(wp, imgui.ImVec2(wp.x + cellW, wp.y + 22),
-            imgui.ColorConvertFloat4ToU32(isWeekend and imgui.ImVec4(0.24, 0.14, 0.18, 0.55) or imgui.ImVec4(0.13, 0.17, 0.26, 0.65)), 5.0)
+            imgui.ColorConvertFloat4ToU32(wkBg), 5.0)
         local tw = imgui.CalcTextSize(WEEKDAY_NAMES[col]).x
         dl:AddText(imgui.ImVec2(wp.x + (cellW - tw) * 0.5, wp.y + 4),
-            imgui.ColorConvertFloat4ToU32(isWeekend and imgui.ImVec4(0.95, 0.55, 0.60, 0.95) or t.textDim),
+            imgui.ColorConvertFloat4ToU32(wkText),
             WEEKDAY_NAMES[col])
         imgui.Dummy(imgui.ImVec2(cellW, 22))
     end
@@ -6128,24 +6382,49 @@ local function drawHRCalendarTab(t)
                 -- Палитра ячейки
                 local bgVec, borderVec, accentBarVec
                 if hasEvents and not isPast then
-                    bgVec = isHov and imgui.ImVec4(0.14, 0.42, 0.28, 0.95) or imgui.ImVec4(0.11, 0.34, 0.22, 0.88)
-                    borderVec = imgui.ImVec4(0.28, 0.85, 0.48, isHov and 0.95 or 0.65)
-                    accentBarVec = imgui.ImVec4(0.28, 0.90, 0.52, 1.0)
+                    if isLightTheme then
+                        bgVec = isHov and imgui.ImVec4(0.78, 0.94, 0.84, 0.98) or imgui.ImVec4(0.85, 0.96, 0.89, 0.95)
+                        borderVec = imgui.ImVec4(0.16, 0.65, 0.34, isHov and 0.95 or 0.70)
+                        accentBarVec = imgui.ImVec4(0.16, 0.68, 0.36, 1.0)
+                    else
+                        bgVec = isHov and imgui.ImVec4(0.14, 0.42, 0.28, 0.95) or imgui.ImVec4(0.11, 0.34, 0.22, 0.88)
+                        borderVec = imgui.ImVec4(0.28, 0.85, 0.48, isHov and 0.95 or 0.65)
+                        accentBarVec = imgui.ImVec4(0.28, 0.90, 0.52, 1.0)
+                    end
                 elseif hasEvents and isPast then
-                    bgVec = isHov and imgui.ImVec4(0.22, 0.24, 0.30, 0.90) or imgui.ImVec4(0.17, 0.19, 0.24, 0.85)
-                    borderVec = imgui.ImVec4(0.45, 0.48, 0.58, 0.50)
-                    accentBarVec = imgui.ImVec4(0.50, 0.54, 0.65, 0.85)
+                    if isLightTheme then
+                        bgVec = isHov and imgui.ImVec4(0.84, 0.87, 0.92, 0.96) or imgui.ImVec4(0.89, 0.91, 0.95, 0.92)
+                        borderVec = imgui.ImVec4(0.62, 0.66, 0.74, 0.75)
+                        accentBarVec = imgui.ImVec4(0.55, 0.60, 0.68, 0.90)
+                    else
+                        bgVec = isHov and imgui.ImVec4(0.22, 0.24, 0.30, 0.90) or imgui.ImVec4(0.17, 0.19, 0.24, 0.85)
+                        borderVec = imgui.ImVec4(0.45, 0.48, 0.58, 0.50)
+                        accentBarVec = imgui.ImVec4(0.50, 0.54, 0.65, 0.85)
+                    end
                 elseif isToday then
-                    bgVec = isHov and imgui.ImVec4(0.16, 0.28, 0.46, 0.92) or imgui.ImVec4(0.13, 0.22, 0.38, 0.85)
+                    if isLightTheme then
+                        bgVec = isHov and imgui.ImVec4(0.80, 0.88, 0.98, 0.98) or imgui.ImVec4(0.86, 0.92, 0.99, 0.95)
+                    else
+                        bgVec = isHov and imgui.ImVec4(0.16, 0.28, 0.46, 0.92) or imgui.ImVec4(0.13, 0.22, 0.38, 0.85)
+                    end
                     borderVec = t.accent
                     accentBarVec = t.accent
                 else
-                    if isWeekend then
-                        bgVec = isHov and imgui.ImVec4(0.18, 0.16, 0.24, 0.88) or imgui.ImVec4(0.13, 0.12, 0.19, 0.72)
+                    if isLightTheme then
+                        if isWeekend then
+                            bgVec = isHov and imgui.ImVec4(0.92, 0.87, 0.90, 0.96) or imgui.ImVec4(0.95, 0.91, 0.93, 0.90)
+                        else
+                            bgVec = isHov and imgui.ImVec4(0.87, 0.90, 0.95, 0.96) or imgui.ImVec4(0.91, 0.93, 0.97, 0.90)
+                        end
+                        borderVec = isHov and imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.65) or imgui.ImVec4(0.75, 0.79, 0.86, 0.65)
                     else
-                        bgVec = isHov and imgui.ImVec4(0.17, 0.22, 0.32, 0.88) or imgui.ImVec4(0.12, 0.16, 0.24, 0.72)
+                        if isWeekend then
+                            bgVec = isHov and imgui.ImVec4(0.18, 0.16, 0.24, 0.88) or imgui.ImVec4(0.13, 0.12, 0.19, 0.72)
+                        else
+                            bgVec = isHov and imgui.ImVec4(0.17, 0.22, 0.32, 0.88) or imgui.ImVec4(0.12, 0.16, 0.24, 0.72)
+                        end
+                        borderVec = isHov and imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.55) or imgui.ImVec4(0.24, 0.30, 0.42, 0.35)
                     end
-                    borderVec = isHov and imgui.ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.55) or imgui.ImVec4(0.24, 0.30, 0.42, 0.35)
                 end
 
                 dl:AddRectFilled(p, imgui.ImVec2(p.x + cellW, p.y + cellH), imgui.ColorConvertFloat4ToU32(bgVec), 8.0)
@@ -6155,7 +6434,7 @@ local function drawHRCalendarTab(t)
                 dl:AddRect(p, imgui.ImVec2(p.x + cellW, p.y + cellH), imgui.ColorConvertFloat4ToU32(borderVec), 8.0, 15, isToday and 2.0 or 1.0)
 
                 -- Число дня
-                local dayCol = isToday and t.accent or (isPast and not hasEvents and t.textDim or imgui.ImVec4(0.95, 0.97, 1.0, 1.0))
+                local dayCol = isToday and t.accent or (isPast and not hasEvents and t.textDim or (isLightTheme and t.text or imgui.ImVec4(0.95, 0.97, 1.0, 1.0)))
                 dl:AddText(imgui.ImVec2(p.x + 8, p.y + 6), imgui.ColorConvertFloat4ToU32(dayCol), tostring(cellDay))
 
                 if isToday then
@@ -6189,19 +6468,25 @@ local function drawHRCalendarTab(t)
                         end
                         preview = preview .. "..."
                     end
+                    local prevCol = isLightTheme
+                        and (isPast and t.textDim or imgui.ImVec4(0.08, 0.40, 0.18, 1.0))
+                        or  (isPast and imgui.ImVec4(0.75, 0.78, 0.85, 0.85) or imgui.ImVec4(0.92, 1.0, 0.95, 0.95))
                     dl:AddText(imgui.ImVec2(p.x + 7, p.y + 24),
-                        imgui.ColorConvertFloat4ToU32(isPast and imgui.ImVec4(0.75, 0.78, 0.85, 0.85) or imgui.ImVec4(0.92, 1.0, 0.95, 0.95)),
+                        imgui.ColorConvertFloat4ToU32(prevCol),
                         preview)
 
                     if #dayEvents > 1 and cellH >= 64 then
+                        local moreCol = isLightTheme
+                            and (isPast and t.textDim or imgui.ImVec4(0.12, 0.48, 0.24, 0.95))
+                            or  imgui.ImVec4(0.70, 0.90, 0.78, 0.85)
                         dl:AddText(imgui.ImVec2(p.x + 7, p.y + 40),
-                            imgui.ColorConvertFloat4ToU32(imgui.ImVec4(0.70, 0.90, 0.78, 0.85)),
+                            imgui.ColorConvertFloat4ToU32(moreCol),
                             string.format(u8"+ ещё %d", #dayEvents - 1))
                     end
                 end
 
                 if hasEvents and isHov then
-                    local white = imgui.ImVec4(1, 1, 1, 1)
+                    local white = t.text
                     imgui.BeginTooltip()
                     imgui.PushTextWrapPos(360)
 
@@ -6321,10 +6606,12 @@ local function drawAnalyticsListTab(t, periodData)
         else
             for si, sItem in ipairs(salary_eligible_items) do
                 imgui.PushID("sal_elig_" .. si)
-                local stLow = tostring(sItem.sheet_status or ""):lower()
-                local isDone = (sItem.sheet_status ~= "" and stLow ~= "ожидание")
-                local isSame = (sItem.sheet_status ~= "" and tostring(sItem.sheet_payout or "") == tostring(sItem.payout or "") and stLow == "ожидание"
-                    and tostring(sItem.sheet_ad or ""):find("AD " .. tostring(sItem.count or 0) .. " ", 1, true) ~= nil)
+                local stU8 = tostring(sItem.sheet_status or "")
+                local isPending = (sItem.is_pending == true) or (stU8 == u8"Ожидание" or stU8 == u8"ожидание")
+                local isDone    = (sItem.is_done == true) or (stU8 ~= "" and not isPending)
+                local isSame    = (sItem.is_same == true) or (isPending and tostring(sItem.sheet_payout or "") == tostring(sItem.payout or "")
+                    and (tostring(sItem.sheet_ad or ""):find("AD " .. tostring(sItem.count or 0) .. " ", 1, true) ~= nil
+                      or tostring(sItem.sheet_ad or ""):find("AD " .. tostring(sItem.count or 0) .. ")", 1, true) ~= nil))
 
                 imgui.AlignTextToFramePadding()
                 imgui.TextColored(t.textDim, "[" .. tostring(sItem.short_date or sItem.date_msk or "") .. "]")
@@ -6339,7 +6626,7 @@ local function drawAnalyticsListTab(t, periodData)
                 elseif isSame then
                     imgui.TextColored(t.accent, fa.ICON_CLOCK_O .. u8" В ожидании")
                 else
-                    local btnTxt = (stLow == "ожидание") and (fa.ICON_REFRESH .. u8" Обновить заявку") or (fa.ICON_PAPER_PLANE .. u8" Подать на зарплату")
+                    local btnTxt = isPending and (fa.ICON_REFRESH .. u8" Обновить заявку") or (fa.ICON_PAPER_PLANE .. u8" Подать на зарплату")
                     imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.62, 0.36, 0.95))
                     imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.28, 0.75, 0.45, 1.0))
                     if imgui.Button(btnTxt, imgui.ImVec2(168, 22)) then
@@ -13318,7 +13605,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.3")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.31")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -13525,7 +13812,7 @@ function imgui.OnDrawFrame()
         imgui.EndChild()
 
         if seasonal and seasonal.drawOverlay then
-        seasonal.drawOverlay()
+        seasonal.drawOverlay(t)
     end
 
     imgui.End()
