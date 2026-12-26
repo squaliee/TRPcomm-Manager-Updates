@@ -226,7 +226,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.31"
+SCRIPT_VERSION = "4.32"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -13069,22 +13069,34 @@ function dept_chat.printToSamp(dept, sender, msgCp)
     sampAddChatMessage(string.format("%s%s {FFFFFF}%s: %s", d.col, d.tag, tostring(sender or "Unknown"), tostring(msgCp or "")), -1)
 end
 
+dept_chat.supabase_url = "https://tllkobuhzhtmqyezmluz.supabase.co/rest/v1/dept_chat_messages"
+dept_chat.supabase_key = "sb_publishable_g5mpcpRhwZX5XC5ibxlPZg_9wHPfkHS"
+
 function dept_chat.fetch(dept, force)
-    local url = getEffectiveControlUrl and getEffectiveControlUrl() or ""
-    if url == "" or dept_chat.loading[dept] then return end
+    if dept_chat.loading[dept] then return end
     local now = os.time()
-    if not force and (now - (dept_chat.last_fetch[dept] or 0) < 4) then return end
+    if not force and (now - (dept_chat.last_fetch[dept] or 0) < 3) then return end
     dept_chat.loading[dept] = true
     dept_chat.last_fetch[dept] = now
-    performHttpGet(url .. "?action=chat&dept=" .. dept .. "&limit=80&cb=" .. now, { timeout = 10 }, function(resp)
+    local reqUrl = dept_chat.supabase_url
+        .. "?select=id,dept,nick,text,date_time,ts&dept=eq." .. tostring(dept)
+        .. "&order=id.desc&limit=80"
+    performHttpGet(reqUrl, {
+        headers = { ["apikey"] = dept_chat.supabase_key },
+        timeout = 10
+    }, function(resp)
         dept_chat.loading[dept] = false
         dept_chat.last_fetch[dept] = os.time()
         if resp and resp.status_code == 200 then
-            local ok_j, data = pcall(cjson.decode, resp.text or "")
-            if ok_j and type(data) == "table" and type(data.messages) == "table" then
+            local ok_j, rows = pcall(cjson.decode, resp.text or "")
+            if ok_j and type(rows) == "table" then
+                local messages = {}
+                for i = #rows, 1, -1 do
+                    messages[#messages + 1] = rows[i]
+                end
                 local prevN = #(dept_chat.msgs[dept] or {})
-                dept_chat.msgs[dept] = data.messages
-                if #data.messages ~= prevN then
+                dept_chat.msgs[dept] = messages
+                if #messages ~= prevN then
                     dept_chat.do_scroll = true
                 end
 
@@ -13095,9 +13107,9 @@ function dept_chat.fetch(dept, force)
                 local activeTab = open_tabs[active_tab_idx]
                 local viewingDept = main_window_state.v and activeTab and activeTab.kind == "radiolog" and dept_chat.mode == dept
 
-                for _, m in ipairs(data.messages) do
+                for _, m in ipairs(messages) do
                     local sender = tostring(m.nick or "")
-                    local key = tostring(m.ts or "") .. "|" .. sender .. "|" .. tostring(m.text or "")
+                    local key = tostring(m.id or m.ts or "") .. "|" .. sender .. "|" .. tostring(m.text or "")
                     if not seen[key] then
                         seen[key] = true
                         if wasInit and sender:lower() ~= myLow then
@@ -13125,12 +13137,15 @@ function dept_chat.fetch(dept, force)
 end
 
 function dept_chat.send(dept, textU8)
-    local url = getEffectiveControlUrl and getEffectiveControlUrl() or ""
-    if url == "" or not textU8 or textU8 == "" then return end
+    if not textU8 or textU8 == "" then return end
     local nick = clientName or "Unknown"
+    local mskNow = os.time() + SERVER_TZ_OFFSET_SEC + (server_time_offset or 0)
+    local dNow = os.date("!*t", mskNow)
+    local dtStr = string.format("%02d.%02d %02d:%02d", dNow.day, dNow.month, dNow.hour, dNow.min)
+
     dept_chat.msgs[dept] = dept_chat.msgs[dept] or {}
     table.insert(dept_chat.msgs[dept], {
-        date_time = os.date("%d.%m %H:%M"),
+        date_time = dtStr,
         nick      = safeU8(nick),
         text      = textU8,
         dept      = dept,
@@ -13139,15 +13154,18 @@ function dept_chat.send(dept, textU8)
     dept_chat.printToSamp(dept, nick, safeU8Decode(textU8))
 
     local body = cjson.encode({
-        action    = "chat_send",
         dept      = dept,
         nick      = safeU8(nick),
         text      = textU8,
-        date_time = os.date("%d.%m %H:%M"),
+        date_time = dtStr,
         ts        = os.time(),
     })
-    performHttpPost(url, {
-        headers = { ["Content-Type"] = "application/json" },
+    performHttpPost(dept_chat.supabase_url, {
+        headers = {
+            ["Content-Type"] = "application/json",
+            ["apikey"]       = dept_chat.supabase_key,
+            ["Prefer"]       = "return=minimal",
+        },
         data = body,
         allow_redirects = false,
         timeout = 10
@@ -13605,7 +13623,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.31")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.32")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
