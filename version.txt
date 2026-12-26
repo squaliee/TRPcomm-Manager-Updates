@@ -1,2 +1,2 @@
-4.32
+4.33
 https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/trpcomm-manager.lua

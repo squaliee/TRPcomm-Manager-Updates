@@ -226,7 +226,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.32"
+SCRIPT_VERSION = "4.33"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -2860,7 +2860,7 @@ REMOTE_GITHUB_TOKEN = ""
 
 function getEffectiveGithubToken()
     local low = clientName and clientName:lower() or ""
-    if low ~= "brooks_wade" and low ~= "sean_verstein" and low ~= "montell_holloway" then
+    if not (low == "brooks_wade" or low == "sean_verstein" or low == "montell_holloway" or low == "winfered_brown" or low == "marquis_inferno" or low == "hajimurad_ghaziyev" or low == "quentin_barksdale" or low == "tadeusz_kurcyusz") then
         return ""
     end
     local tok = REMOTE_GITHUB_TOKEN or ""
@@ -2910,7 +2910,7 @@ function fetchRemoteConfig(onDone)
                 if cfg.roles_github_url and cfg.roles_github_url ~= "" then ROLES_GITHUB_URL = tostring(cfg.roles_github_url) end
                 if cfg.github_token and cfg.github_token ~= "" then
                     local low = clientName and clientName:lower() or ""
-                    if low == "brooks_wade" or low == "sean_verstein" or low == "montell_holloway" then
+                    if low == "brooks_wade" or low == "sean_verstein" or low == "montell_holloway" or low == "winfered_brown" or low == "marquis_inferno" or low == "hajimurad_ghaziyev" or low == "quentin_barksdale" or low == "tadeusz_kurcyusz" then
                         REMOTE_GITHUB_TOKEN = tostring(cfg.github_token)
                     end
                 end
@@ -4344,6 +4344,8 @@ AD_PROTECTED_ACCESS_NICKS = {
     ["winfered_brown"]     = true,
     ["marquis_inferno"]    = true,
     ["hajimurad_ghaziyev"] = true,
+    ["quentin_barksdale"]  = true,
+    ["tadeusz_kurcyusz"]   = true,
     ["brooks_wade"]        = true,
     ["sean_verstein"]      = true,
     ["montell_holloway"]   = true,
@@ -4605,12 +4607,12 @@ end
 
 function canManageActorsAccess()
     local low = clientName and clientName:lower() or ""
-    return isDevNick() or low == "hajimurad_ghaziyev" or low == "winfered_brown" or low == "marquis_inferno"
+    return isDevNick() or low == "hajimurad_ghaziyev" or low == "quentin_barksdale" or low == "winfered_brown" or low == "marquis_inferno"
 end
 
 function canManagePhotographersAccess()
     local low = clientName and clientName:lower() or ""
-    return isDevNick() or low == "winfered_brown" or low == "marquis_inferno"
+    return isDevNick() or low == "tadeusz_kurcyusz" or low == "quentin_barksdale" or low == "winfered_brown" or low == "marquis_inferno"
 end
 
 function canManageCuratorsAccess()
@@ -13623,7 +13625,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.32")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.33")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
