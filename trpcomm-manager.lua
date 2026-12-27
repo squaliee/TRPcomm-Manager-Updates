@@ -226,7 +226,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.34"
+SCRIPT_VERSION = "4.35"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -3550,11 +3550,16 @@ function sendTaskNextCity()
                 if nextTsk.id ~= ad_task_runner.task_id then
                     ad_task_runner.task_id = nextTsk.id
                     ad_task_runner.city_idx = 0
+                    ad_task_runner.session_sent = 0
+                    ad_task_runner.session_published = 0
+                    ad_task_runner.session_cancelled = 0
+                    ad_task_runner.session_rejected = 0
                     ad_task_runner.wait_schedule_notified = false
-    ad_task_runner.last_pub_at = 0
-    ad_task_runner.last_nick_pub_at = 0
-    ad_task_runner.last_mod_pub_at = 0
-    ad_task_runner.queue_retry_streak = 0
+                    ad_task_runner.last_pub_at = 0
+                    ad_task_runner.last_nick_pub_at = 0
+                    ad_task_runner.last_mod_pub_at = 0
+                    ad_task_runner.queue_retry_streak = 0
+                    if fetchSalaryEligible then fetchSalaryEligible() end
                     showToast("Авто-переключение: " .. safeU8Decode(nextTsk.title or ""))
                     sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Авто-переключение на задачу: {5B85C4}' .. safeU8Decode(nextTsk.title or "") .. '{FFFFFF}.', -1)
                 end
@@ -13632,7 +13637,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.34")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.35")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
