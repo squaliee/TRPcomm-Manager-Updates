@@ -226,7 +226,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.33"
+SCRIPT_VERSION = "4.34"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -2855,7 +2855,7 @@ end
 -- ============================================================
 AD_TASKS_RAW_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/ad_tasks.json"
 AD_TASKS_API_URL = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/ad_tasks.json"
-AD_CONTROL_DEFAULT_URL = ""
+AD_CONTROL_DEFAULT_URL = "https://script.google.com/macros/s/AKfycbzwo2jA1Q_2Vv617-eqejVoZtm73QFHBAmiIuPOQLsgaaUZlGro7dYmsJb6GCoKUrL_/exec"
 REMOTE_GITHUB_TOKEN = ""
 
 function getEffectiveGithubToken()
@@ -2995,12 +2995,19 @@ ad_control_filter_tfrom = imgui.ImBuffer("00:00", 8)
 ad_control_filter_tto   = imgui.ImBuffer("23:59", 8)
 ad_control_filter_stat  = 1  -- 1=Все, 2=Опубликовано, 3=Отменено, 4=Отклонено, 5=В очередь
 
+local function isLegacyControlUrl(u)
+    return tostring(u or ""):find("AKfycbx1q1MuBUJja4CCyiZKazk5D5C7nelfcvxwgf1S_FIztk9-FpnrS2dgvIwOlwKiwwhQAA", 1, true) ~= nil
+end
+
 function getEffectiveControlUrl()
     if ad_tasks_data and ad_tasks_data.control_url and ad_tasks_data.control_url ~= "" then
-        return tostring(ad_tasks_data.control_url):gsub("^%s+", ""):gsub("%s+$", "")
+        local u = tostring(ad_tasks_data.control_url):gsub("^%s+", ""):gsub("%s+$", "")
+        if not isLegacyControlUrl(u) then return u end
     end
     if mainIni and mainIni.settings and mainIni.settings.ad_control_url and mainIni.settings.ad_control_url ~= "" then
-        return tostring(mainIni.settings.ad_control_url):gsub("^%s+", ""):gsub("%s+$", "")
+        local u = tostring(mainIni.settings.ad_control_url):gsub("^%s+", ""):gsub("%s+$", "")
+        if not isLegacyControlUrl(u) then return u end
+        mainIni.settings.ad_control_url = ""
     end
     return AD_CONTROL_DEFAULT_URL
 end
@@ -13625,7 +13632,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.33")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.34")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
