@@ -45,11 +45,56 @@ local ACCESS_KEY_ALIASES = {
 access_lists = {} -- access_lists["photographers"] = {"Nick_One", ...} ; nil = ещё не загружен
 
 _httpInChan    = nil
-_httpOutChan   = nil
-_httpWorker    = nil
-_httpCallbacks = {}
-_httpNextId    = 0
-_httpPollerOn  = false
+_httpOutChan      = nil
+_httpWorker       = nil
+_httpCallbacks    = {}
+_httpNextId       = 0
+_httpLastPollClk  = 0
+_delayedTasks     = {}
+
+function scheduleDelayed(delayMs, fn)
+    if type(fn) ~= "function" then return end
+    _delayedTasks[#_delayedTasks + 1] = {
+        run_at = os.clock() + (tonumber(delayMs) or 0) / 1000.0,
+        fn     = fn,
+    }
+end
+
+function tickDelayedTasks()
+    local n = #_delayedTasks
+    if n == 0 then return end
+    local nowClk = os.clock()
+    local due = nil
+    local keep = 1
+    for i = 1, n do
+        local task = _delayedTasks[i]
+        if nowClk >= task.run_at then
+            if not due then due = {} end
+            due[#due + 1] = task.fn
+        else
+            if keep ~= i then _delayedTasks[keep] = task end
+            keep = keep + 1
+        end
+    end
+    for i = keep, n do _delayedTasks[i] = nil end
+    if due then
+        for i = 1, #due do
+            local ok, err = pcall(due[i])
+            if not ok then print("[TRPcomm delayed error] " .. tostring(err)) end
+        end
+    end
+end
+
+function _serializeHttpHeaders(hdrs)
+    if type(hdrs) ~= "table" then return "" end
+    local parts = {}
+    for k, v in pairs(hdrs) do
+        if k ~= nil and v ~= nil then
+            parts[#parts + 1] = tostring(k) .. "\31" .. tostring(v)
+        end
+    end
+    return table.concat(parts, "\30")
+end
 
 function _ensureEffilHttpWorker()
     if _httpWorker ~= nil then return (_httpInChan ~= nil) end
@@ -63,48 +108,72 @@ function _ensureEffilHttpWorker()
     local runner = effil.thread(function(inCh, outCh)
         local ok_req, req = pcall(require, 'requests')
         while true do
-            local id, method, url, timeoutSec, body, ct, allowRedir = inCh:pop()
+            local id, method, url, timeoutSec, body, hdrStr, allowRedir = inCh:pop()
             if not id then break end
             if not ok_req or not req then
-                outCh:push(id, false, 0, "", "requests not available")
+                outCh:push(id, false, 0, "", "requests not available", "")
             else
                 local reqArgs = { timeout = timeoutSec or 12 }
                 if body and body ~= "" then reqArgs.data = body end
-                if ct and ct ~= "" then reqArgs.headers = { ["Content-Type"] = ct } end
+                if hdrStr and hdrStr ~= "" then
+                    local h = {}
+                    for entry in hdrStr:gmatch("[^\30]+") do
+                        local k, v = entry:match("^([^\31]+)\31(.*)$")
+                        if k and v then h[k] = v end
+                    end
+                    if next(h) ~= nil then reqArgs.headers = h end
+                end
                 if allowRedir ~= nil then reqArgs.allow_redirects = allowRedir end
                 local ok, resp = pcall(req.request, method, url, reqArgs)
                 if ok and resp then
-                    outCh:push(id, true, tonumber(resp.status_code) or 0, tostring(resp.text or ""), "")
+                    local loc = ""
+                    if type(resp.headers) == "table" then
+                        loc = tostring(resp.headers.location or resp.headers.Location or "")
+                    end
+                    outCh:push(id, true, tonumber(resp.status_code) or 0, tostring(resp.text or ""), "", loc)
                 else
-                    outCh:push(id, false, 0, "", tostring(resp))
+                    outCh:push(id, false, 0, "", tostring(resp), "")
                 end
             end
         end
     end)
     _httpWorker = runner(_httpInChan, _httpOutChan)
-    if not _httpPollerOn then
-        _httpPollerOn = true
-        lua_thread.create(function()
-            while true do
-                wait(50)
-                while _httpOutChan and _httpOutChan:size() > 0 do
-                    local id, ok, code, txt, err = _httpOutChan:pop(0)
-                    if id then
-                        local cb = _httpCallbacks[id]
-                        _httpCallbacks[id] = nil
-                        if cb then
-                            if ok then
-                                if cb.onSuccess then cb.onSuccess({ status_code = code, text = txt }) end
-                            else
-                                if cb.onError then cb.onError(err) end
-                            end
-                        end
+    return true
+end
+
+function pollEffilHttpOut()
+    if not _httpOutChan then return end
+    local nowClk = os.clock()
+    if (nowClk - _httpLastPollClk) < 0.05 then return end
+    _httpLastPollClk = nowClk
+    while _httpOutChan:size() > 0 do
+        local id, ok, code, txt, err, loc = _httpOutChan:pop(0)
+        if id then
+            local cb = _httpCallbacks[id]
+            _httpCallbacks[id] = nil
+            if cb then
+                if ok then
+                    if cb.onSuccess then
+                        local okCb, errCb = pcall(cb.onSuccess, {
+                            status_code = code,
+                            text        = txt,
+                            headers     = (loc and loc ~= "") and { location = loc } or {},
+                        })
+                        if not okCb then print("[TRPcomm HTTP cb error] " .. tostring(errCb)) end
                     end
+                else
+                    if cb.onError then pcall(cb.onError, err) end
                 end
             end
-        end)
+        end
     end
-    return true
+end
+
+function onScriptTerminate(scr, quitGame)
+    if scr == thisScript() then
+        if flushAllAdControlBatches then pcall(flushAllAdControlBatches) end
+        if _httpInChan then pcall(function() _httpInChan:push(false) end) end
+    end
 end
 
 function _enqueueHttp(method, url, args, onSuccess, onError)
@@ -113,10 +182,10 @@ function _enqueueHttp(method, url, args, onSuccess, onError)
         _httpNextId = _httpNextId + 1
         local id = _httpNextId
         _httpCallbacks[id] = { onSuccess = onSuccess, onError = onError }
-        local ct = (type(args.headers) == "table" and args.headers["Content-Type"]) or ""
+        local hdrStr = _serializeHttpHeaders(args.headers)
         local body = args.data or ""
         local tout = tonumber(args.timeout) or 12
-        _httpInChan:push(id, method, url, tout, body, ct, args.allow_redirects)
+        _httpInChan:push(id, method, url, tout, body, hdrStr, args.allow_redirects)
         return
     end
     local asyncHttpAvailable, asyncHttp = pcall(require, 'asyncHttpRequest')
@@ -127,7 +196,7 @@ function _enqueueHttp(method, url, args, onSuccess, onError)
             if onError then onError(err) end
         end)
     else
-        lua_thread.create(function()
+        scheduleDelayed(0, function()
             local ok, response = pcall(requests.request, method, url, args)
             if ok and response then
                 if onSuccess then onSuccess(response) end
@@ -154,7 +223,7 @@ function performHttpGet(url, args, onSuccess, onError)
                 else
                     if onError then onError("empty GAS response") end
                 end
-            elseif status == 7 then
+            elseif status == 7 or status == 5 then
                 os.remove(tmpPath)
                 if onError then onError("GAS download error") end
             end
@@ -166,6 +235,10 @@ end
 
 function performHttpPost(url, args, onSuccess, onError)
     _enqueueHttp("POST", url, args or { timeout = 10 }, onSuccess, onError)
+end
+
+function performHttpPut(url, args, onSuccess, onError)
+    _enqueueHttp("PUT", url, args or { timeout = 15 }, onSuccess, onError)
 end
 
 local function loadAccessList(sectionKey)
@@ -226,7 +299,7 @@ function isMessengerActive()
     return hasAccess("advertising") and (not qsms_enabled or qsms_enabled.v)
 end
 
-SCRIPT_VERSION = "4.35"
+SCRIPT_VERSION = "4.36"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/version.txt"
 IMAGES_MANIFEST_URL = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images_manifest.json"
 IMAGES_BASE_URL     = "https://raw.githubusercontent.com/squaliee/TRPcomm-Manager-Updates/main/images/"
@@ -270,50 +343,42 @@ local function checkForUpdates()
         downloadUrl = normalizeRawUrl(downloadUrl)
 
         if isNewerVersion(remoteVersion, SCRIPT_VERSION) then
-            lua_thread.create(function()
-                sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Найдена новая версия ' .. remoteVersion .. ', скачиваю...', -1)
+            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Найдена новая версия ' .. remoteVersion .. ', скачиваю...', -1)
+            local tempPath = "moonloader\\config\\TRPcomm Manager Config\\trpcomm_update_tmp.dat"
+            os.remove(tempPath)
+            local handled = false
+            downloadUrlToFile(downloadUrl .. "?cb=" .. os.time(), tempPath, function(dlId, status)
+                if handled then return end
+                if status == 6 then
+                    handled = true
+                    local fr = io.open(tempPath, "rb")
+                    local content = fr and fr:read("*a")
+                    if fr then fr:close() end
 
-                local tempPath = "moonloader\\config\\TRPcomm Manager Config\\trpcomm_update_tmp.dat"
-                os.remove(tempPath)
-                downloadUrlToFile(downloadUrl .. "?cb=" .. os.time(), tempPath, function() end)
+                    local looksValid = content
+                        and #content > 5000
+                        and content:find("function main()", 1, true)
+                        and not content:find("\239\187\191", 1, true)
 
-                local lastSize, stableTicks, waitedMs = -1, 0, 0
-                while waitedMs < 20000 and stableTicks < 3 do
-                    wait(500)
-                    waitedMs = waitedMs + 500
-                    local f = io.open(tempPath, "rb")
-                    if f then
-                        local size = f:seek("end")
-                        f:close()
-                        stableTicks = (size == lastSize and size > 0) and (stableTicks + 1) or 0
-                        lastSize = size
-                    end
-                end
-
-                local fr = io.open(tempPath, "rb")
-                local content = fr and fr:read("*a")
-                if fr then fr:close() end
-
-                local looksValid = content
-                    and #content > 5000
-                    and content:find("function main()", 1, true)
-                    and not content:find("\239\187\191", 1, true)
-
-                if looksValid then
-                    local targetPath = thisScript().path
-                    os.remove(targetPath)
-                    local okRen = os.rename(tempPath, targetPath)
-                    if okRen then
-                        sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Скрипт обновлён до версии ' .. remoteVersion .. '! Перезагрузка...', -1)
-                        wait(300)
-                        thisScript():reload()
+                    if looksValid then
+                        local targetPath = thisScript().path
+                        os.remove(targetPath)
+                        local okRen = os.rename(tempPath, targetPath)
+                        if okRen then
+                            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Скрипт обновлён до версии ' .. remoteVersion .. '! Перезагрузка...', -1)
+                            scheduleDelayed(300, function() thisScript():reload() end)
+                        else
+                            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Не удалось заменить файл скрипта при обновлении.', -1)
+                            os.remove(tempPath)
+                        end
                     else
-                        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Не удалось заменить файл скрипта при обновлении.', -1)
+                        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Скачанный файл выглядит битым, обновление отменено — рабочий скрипт не тронут.', -1)
                         os.remove(tempPath)
                     end
-                else
-                    sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Скачанный файл выглядит битым, обновление отменено — рабочий скрипт не тронут.', -1)
+                elseif status == 7 or status == 5 then
+                    handled = true
                     os.remove(tempPath)
+                    sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Не удалось скачать обновление.', -1)
                 end
             end)
         end
@@ -354,48 +419,46 @@ function syncResourceImages()
 
         if #missing == 0 then return end
 
-        lua_thread.create(function()
-            createDirectory(getWorkingDirectory() .. "\\resource")
-            createDirectory(getWorkingDirectory() .. "\\resource\\TRPcomm Manager")
-            createDirectory(getWorkingDirectory() .. "\\resource\\TRPcomm Manager\\images")
+        createDirectory(getWorkingDirectory() .. "\\resource")
+        createDirectory(getWorkingDirectory() .. "\\resource\\TRPcomm Manager")
+        createDirectory(getWorkingDirectory() .. "\\resource\\TRPcomm Manager\\images")
 
-            local downloaded = 0
-            for _, m in ipairs(missing) do
-                local sub = m.rel:match("^(.+)\\[^\\]+$")
-                if sub then
-                    local acc = baseDir
-                    for part in sub:gmatch("[^\\]+") do
-                        acc = acc .. part .. "\\"
-                        createDirectory(acc)
+        local downloaded = 0
+        local function downloadNext(idx)
+            if idx > #missing then
+                if downloaded > 0 then
+                    trpcomm_logo_checked = false
+                    if skin_textures then
+                        for k, v in pairs(skin_textures) do
+                            if v == false then skin_textures[k] = nil end
+                        end
                     end
+                    sampAddChatMessage(string.format('{5B85C4}[TRPcomm] {FFFFFF}Докачано изображений: {5B85C4}%d{FFFFFF}.', downloaded), -1)
                 end
-                local done = false
-                local dlStatus = 0
-                downloadUrlToFile(m.url .. "?cb=" .. os.time(), m.path, function(id, status)
-                    if status == 6 or status == 5 then -- END / ERROR
-                        dlStatus = status
-                        done = true
-                    end
-                end)
-                local waited = 0
-                while not done and waited < 10000 do
-                    wait(100)
-                    waited = waited + 100
-                end
-                if doesFileExist(m.path) then
-                    downloaded = downloaded + 1
+                return
+            end
+            local m = missing[idx]
+            local sub = m.rel:match("^(.+)\\[^\\]+$")
+            if sub then
+                local acc = baseDir
+                for part in sub:gmatch("[^\\]+") do
+                    acc = acc .. part .. "\\"
+                    createDirectory(acc)
                 end
             end
-            if downloaded > 0 then
-                trpcomm_logo_checked = false
-                if skin_textures then
-                    for k, v in pairs(skin_textures) do
-                        if v == false then skin_textures[k] = nil end
+            local finished = false
+            downloadUrlToFile(m.url .. "?cb=" .. os.time(), m.path, function(id, status)
+                if finished then return end
+                if status == 6 or status == 7 or status == 5 then
+                    finished = true
+                    if status == 6 and doesFileExist(m.path) then
+                        downloaded = downloaded + 1
                     end
+                    scheduleDelayed(20, function() downloadNext(idx + 1) end)
                 end
-                sampAddChatMessage(string.format('{5B85C4}[TRPcomm] {FFFFFF}Докачано изображений: {5B85C4}%d{FFFFFF}.', downloaded), -1)
-            end
-        end)
+            end)
+        end
+        downloadNext(1)
     end)
 end
 
@@ -2578,8 +2641,7 @@ local function advanceAfterNewsPopup()
     if not ad_awaiting_next_city then return end
     ad_awaiting_next_city = false
     ad_pending_deadline = 0
-    lua_thread.create(function()
-        wait(300)
+    scheduleDelayed(300, function()
         sendToNextPendingCity()
         if not ad_pending and ad_auto_send.v then
             ad_next_send_time = os.time() + (ad_interval_minutes.v * 60) + 2
@@ -2758,30 +2820,25 @@ end
 
 function pushAdRestrictionsToGithub()
     if ad_restrictions_updating then return end
+    local token = getEffectiveGithubToken()
+    if not token or token == "" then
+        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка: GitHub Token не найден в config.json для вашего аккаунта.', -1)
+        showToast("GitHub токен недоступен")
+        return
+    end
     ad_restrictions_updating = true
     showToast("Отправка изменений на GitHub...")
 
-    lua_thread.create(function()
-        local token = getEffectiveGithubToken()
-
-        if not token or token == "" then
-            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка: GitHub Token не найден в config.json для вашего аккаунта.', -1)
-            showToast("GitHub токен недоступен")
-            ad_restrictions_updating = false
-            return
-        end
-
-        local ok_get, get_resp = pcall(requests.get, AD_RESTRICTIONS_API_URL, {
-            headers = {
-                ["Authorization"] = "Bearer " .. token,
-                ["User-Agent"]    = "TRPcomm-Manager",
-                ["Accept"]        = "application/vnd.github.v3+json",
-            },
-            timeout = 10
-        })
-
-        if not ok_get or get_resp.status_code ~= 200 then
-            local code = ok_get and get_resp.status_code or 0
+    performHttpGet(AD_RESTRICTIONS_API_URL, {
+        headers = {
+            ["Authorization"] = "Bearer " .. token,
+            ["User-Agent"]    = "TRPcomm-Manager",
+            ["Accept"]        = "application/vnd.github.v3+json",
+        },
+        timeout = 10
+    }, function(get_resp)
+        if not get_resp or get_resp.status_code ~= 200 then
+            local code = get_resp and get_resp.status_code or 0
             if code == 401 then
                 sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка GitHub: токен недействителен (401 Bad credentials). Обновите токен в Настройках.', -1)
             elseif code == 404 then
@@ -2799,7 +2856,6 @@ function pushAdRestrictionsToGithub()
             ad_restrictions_updating = false
             return
         end
-        local current_sha = file_info.sha
 
         local nick = clientName or "Admin"
         local payload_table = {
@@ -2808,18 +2864,15 @@ function pushAdRestrictionsToGithub()
             updated_by = nick,
             updated_at = os.time(),
         }
-        local json_str = cjson.encode(payload_table)
         local b64_mod = require 'base64'
-        local b64_content = b64_mod.encode(json_str)
-
         local put_body = cjson.encode({
             message = "Update ad restrictions via TRPcomm by " .. nick,
-            content = b64_content,
-            sha = current_sha,
-            branch = "main",
+            content = b64_mod.encode(cjson.encode(payload_table)),
+            sha     = file_info.sha,
+            branch  = "main",
         })
 
-        local ok_put, put_resp = pcall(requests.put, AD_RESTRICTIONS_API_URL, {
+        performHttpPut(AD_RESTRICTIONS_API_URL, {
             headers = {
                 ["Authorization"] = "Bearer " .. token,
                 ["User-Agent"]    = "TRPcomm-Manager",
@@ -2828,24 +2881,29 @@ function pushAdRestrictionsToGithub()
             },
             data = put_body,
             timeout = 15,
-        })
-
-        ad_restrictions_updating = false
-
-        if ok_put and (put_resp.status_code == 200 or put_resp.status_code == 201) then
-            showToast("Успешно! Изменения применены для всех пользователей.")
-            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Ограничения рекламы успешно обновлены на GitHub!', -1)
-            ad_restrictions_last_fetch = os.time()
-        else
-            local err_code = ok_put and tostring(put_resp.status_code) or "сеть"
-            if err_code == "401" then
-                sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка GitHub: доступ запрещен (401). Проверьте права токена (галочка repo).', -1)
-            elseif err_code == "409" then
-                sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка GitHub: конфликт версий (409 Conflict). Повторите попытку.', -1)
+        }, function(put_resp)
+            ad_restrictions_updating = false
+            if put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
+                showToast("Успешно! Изменения применены для всех пользователей.")
+                sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}Ограничения рекламы успешно обновлены на GitHub!', -1)
+                ad_restrictions_last_fetch = os.time()
             else
-                sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения на GitHub (' .. err_code .. ').', -1)
+                local err_code = put_resp and tostring(put_resp.status_code) or "сеть"
+                if err_code == "401" then
+                    sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка GitHub: доступ запрещен (401). Проверьте права токена (галочка repo).', -1)
+                elseif err_code == "409" then
+                    sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка GitHub: конфликт версий (409 Conflict). Повторите попытку.', -1)
+                else
+                    sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения на GitHub (' .. err_code .. ').', -1)
+                end
             end
-        end
+        end, function()
+            ad_restrictions_updating = false
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения на GitHub (сеть).', -1)
+        end)
+    end, function()
+        ad_restrictions_updating = false
+        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка связи с GitHub API (сеть).', -1)
     end)
 end
 
@@ -3062,6 +3120,44 @@ end
 AD_LOG_BATCH_THRESHOLD = 1
 ad_log_batches = ad_log_batches or {}
 
+function _sendAdControlPayload(url, payload, hadPub, attempt)
+    attempt = attempt or 1
+    performHttpPost(url, {
+        headers = {
+            ["Content-Type"] = "application/json",
+            ["Connection"]   = "close",
+        },
+        data = payload,
+        allow_redirects = false,
+        timeout = 15
+    }, function(resp)
+        local code = resp and tonumber(resp.status_code) or 0
+        if code >= 400 or code == 0 then
+            if attempt < 3 then
+                scheduleDelayed(2500 * attempt, function()
+                    _sendAdControlPayload(url, payload, hadPub, attempt + 1)
+                end)
+            else
+                local msg = string.format("[TRPcomm GAS] HTTP %d при записи пакета лога", code)
+                print(msg .. " body=" .. tostring(resp and resp.text or ""))
+                sampAddChatMessage("{FF6B6B}" .. msg, -1)
+            end
+        elseif hadPub then
+            fetchSalaryEligible()
+        end
+    end, function(err)
+        if attempt < 3 then
+            scheduleDelayed(2500 * attempt, function()
+                _sendAdControlPayload(url, payload, hadPub, attempt + 1)
+            end)
+        else
+            local msg = "[TRPcomm GAS] Ошибка отправки пакета лога: " .. tostring(err)
+            print(msg)
+            sampAddChatMessage("{FF6B6B}" .. msg, -1)
+        end
+    end)
+end
+
 function flushAdControlBatch(batchKey)
     local b = ad_log_batches[batchKey]
     if not b then return end
@@ -3096,25 +3192,7 @@ function flushAdControlBatch(batchKey)
     local hadPub = (b.p > 0)
     ad_log_batches[batchKey] = nil
 
-    performHttpPost(url, {
-        headers = { ["Content-Type"] = "application/json" },
-        data = payload,
-        allow_redirects = false,
-        timeout = 12
-    }, function(resp)
-        local code = resp and tonumber(resp.status_code) or 0
-        if code >= 400 or code == 0 then
-            local msg = string.format("[TRPcomm GAS] HTTP %d при записи пакета лога", code)
-            print(msg .. " body=" .. tostring(resp and resp.text or ""))
-            sampAddChatMessage("{FF6B6B}" .. msg, -1)
-        elseif hadPub then
-            fetchSalaryEligible()
-        end
-    end, function(err)
-        local msg = "[TRPcomm GAS] Ошибка отправки пакета лога: " .. tostring(err)
-        print(msg)
-        sampAddChatMessage("{FF6B6B}" .. msg, -1)
-    end)
+    _sendAdControlPayload(url, payload, hadPub, 1)
 end
 
 function flushAllAdControlBatches()
@@ -3754,8 +3832,7 @@ function onTaskAdAlreadyInQueue()
     ad_task_runner.last_status_msg = u8(string.format("Очередь занята — /cancel ad -> повтор через %dс", waitCancel))
     showToast("/cancel ad -> след. город")
     logAdControl("cancelled", ad_task_runner.current_city, ad_task_runner.current_text_cp, task)
-    lua_thread.create(function()
-        wait(50)
+    scheduleDelayed(50, function()
         sampSendChat("/cancel ad")
     end)
 end
@@ -4380,21 +4457,19 @@ function pushAccessListToGithub(sectionKey, onDoneMsg)
     ad_access_updating = true
     showToast("Сохранение доступов на GitHub...")
 
-    lua_thread.create(function()
-        local filename = "access_" .. sectionKey .. ".txt"
-        local apiUrl = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/" .. filename
+    local filename = "access_" .. sectionKey .. ".txt"
+    local apiUrl = "https://api.github.com/repos/squaliee/TRPcomm-Manager-Updates/contents/" .. filename
 
-        local ok_get, get_resp = pcall(requests.get, apiUrl, {
-            headers = {
-                ["Authorization"] = "Bearer " .. token,
-                ["User-Agent"]    = "TRPcomm-Manager",
-                ["Accept"]        = "application/vnd.github.v3+json",
-            },
-            timeout = 10
-        })
-
+    performHttpGet(apiUrl, {
+        headers = {
+            ["Authorization"] = "Bearer " .. token,
+            ["User-Agent"]    = "TRPcomm-Manager",
+            ["Accept"]        = "application/vnd.github.v3+json",
+        },
+        timeout = 10
+    }, function(get_resp)
         local sha = nil
-        if ok_get and get_resp then
+        if get_resp then
             if get_resp.status_code == 200 then
                 local ok_j, info = pcall(cjson.decode, get_resp.text or "")
                 if ok_j and info and info.sha then sha = info.sha end
@@ -4421,7 +4496,7 @@ function pushAccessListToGithub(sectionKey, onDoneMsg)
         }
         if sha then payload.sha = sha end
 
-        local ok_put, put_resp = pcall(requests.put, apiUrl, {
+        performHttpPut(apiUrl, {
             headers = {
                 ["Authorization"] = "Bearer " .. token,
                 ["User-Agent"]    = "TRPcomm-Manager",
@@ -4430,17 +4505,23 @@ function pushAccessListToGithub(sectionKey, onDoneMsg)
             },
             data = cjson.encode(payload),
             timeout = 15,
-        })
-
+        }, function(put_resp)
+            ad_access_updating = false
+            if put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
+                local msg = onDoneMsg or ("Файл " .. filename .. " обновлён!")
+                showToast(msg)
+                sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. msg, -1)
+            else
+                local code = put_resp and tostring(put_resp.status_code) or "сеть"
+                sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения доступов (' .. code .. ').', -1)
+            end
+        end, function()
+            ad_access_updating = false
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения доступов (сеть).', -1)
+        end)
+    end, function()
         ad_access_updating = false
-        if ok_put and put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
-            local msg = onDoneMsg or ("Файл " .. filename .. " обновлён!")
-            showToast(msg)
-            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. msg, -1)
-        else
-            local code = ok_put and put_resp and tostring(put_resp.status_code) or "сеть"
-            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения доступов (' .. code .. ').', -1)
-        end
+        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка подключения к GitHub API.', -1)
     end)
 end
 
@@ -8537,17 +8618,16 @@ function actor_mod.pushAssignments(onMsg)
     actor_mod.assign_updating = true
     showToast("Сохранение назначений на GitHub...")
 
-    lua_thread.create(function()
-        local ok_get, get_resp = pcall(requests.get, ACTOR_ASSIGNMENTS_API_URL, {
-            headers = {
-                ["Authorization"] = "Bearer " .. token,
-                ["User-Agent"]    = "TRPcomm-Manager",
-                ["Accept"]        = "application/vnd.github.v3+json",
-            },
-            timeout = 10
-        })
+    performHttpGet(ACTOR_ASSIGNMENTS_API_URL, {
+        headers = {
+            ["Authorization"] = "Bearer " .. token,
+            ["User-Agent"]    = "TRPcomm-Manager",
+            ["Accept"]        = "application/vnd.github.v3+json",
+        },
+        timeout = 10
+    }, function(get_resp)
         local sha = nil
-        if ok_get and get_resp then
+        if get_resp then
             if get_resp.status_code == 200 then
                 local ok_j, info = pcall(cjson.decode, get_resp.text or "")
                 if ok_j and info and info.sha then sha = info.sha end
@@ -8574,7 +8654,7 @@ function actor_mod.pushAssignments(onMsg)
         }
         if sha then putBody.sha = sha end
 
-        local ok_put, put_resp = pcall(requests.put, ACTOR_ASSIGNMENTS_API_URL, {
+        performHttpPut(ACTOR_ASSIGNMENTS_API_URL, {
             headers = {
                 ["Authorization"] = "Bearer " .. token,
                 ["User-Agent"]    = "TRPcomm-Manager",
@@ -8583,16 +8663,23 @@ function actor_mod.pushAssignments(onMsg)
             },
             data = cjson.encode(putBody),
             timeout = 15,
-        })
+        }, function(put_resp)
+            actor_mod.assign_updating = false
+            if put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
+                local msg = onMsg or "Назначения сохранены на GitHub!"
+                showToast(msg)
+                sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. msg, -1)
+            else
+                local code = put_resp and tostring(put_resp.status_code) or "сеть"
+                sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения назначений (' .. code .. ').', -1)
+            end
+        end, function()
+            actor_mod.assign_updating = false
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения назначений (сеть).', -1)
+        end)
+    end, function()
         actor_mod.assign_updating = false
-        if ok_put and put_resp and (put_resp.status_code == 200 or put_resp.status_code == 201) then
-            local msg = onMsg or "Назначения сохранены на GitHub!"
-            showToast(msg)
-            sampAddChatMessage('{5B85C4}[TRPcomm] {FFFFFF}' .. msg, -1)
-        else
-            local code = ok_put and put_resp and tostring(put_resp.status_code) or "сеть"
-            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сохранения назначений (' .. code .. ').', -1)
-        end
+        sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка подключения к GitHub API.', -1)
     end)
 end
 
@@ -8610,11 +8697,11 @@ function actor_mod.drawAnimationsTab(t)
     imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.85, 0.26, 0.28, 1.0))
     if imgui.Button(fa.ICON_STOP .. u8" Сбросить анимацию##act_stop_anim", imgui.ImVec2(170, 26)) then
         main_window_state.v = false
-        lua_thread.create(function()
-            wait(50)
+        scheduleDelayed(50, function()
             setVirtualKeyDown(0x20, true) -- VK_SPACE
-            wait(60)
-            setVirtualKeyDown(0x20, false)
+            scheduleDelayed(60, function()
+                setVirtualKeyDown(0x20, false)
+            end)
         end)
     end
     imgui.PopStyleColor(2)
@@ -10073,9 +10160,8 @@ function photo_mod.initWinApi()
 end
 
 function photo_mod.pressF2()
-    lua_thread.create(function()
-        setVirtualKeyDown(0x71, true) -- VK_F2
-        wait(60)
+    setVirtualKeyDown(0x71, true) -- VK_F2
+    scheduleDelayed(60, function()
         setVirtualKeyDown(0x71, false)
     end)
 end
@@ -12004,26 +12090,30 @@ local function sendActorsReport()
             sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Сетевая ошибка: ' .. tostring(err or "таймаут"), -1)
         end)
     else
-        lua_thread.create(function()
-            local ok, response = pcall(requests.post, targetUrl, {
-                headers = { ["Content-Type"] = "application/json; charset=UTF-8" },
-                data = json_data,
-                timeout = 15,
-            })
-            if not ok or not response then
+        performHttpPost(targetUrl, {
+            headers = { ["Content-Type"] = "application/json; charset=UTF-8" },
+            data = json_data,
+            allow_redirects = false,
+            timeout = 15,
+        }, function(response)
+            if not response then
                 actors_sending = false
                 sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сети! Проверьте подключение к интернету.', -1)
                 return
             end
             local loc = response.headers and (response.headers.location or response.headers.Location)
             if (response.status_code == 302 or response.status_code == 301) and loc and loc ~= "" then
-                local ok2, redir_resp = pcall(requests.get, loc, { timeout = 10 })
-                if ok2 and redir_resp then
-                    handleResponse(redir_resp)
-                    return
-                end
+                performHttpGet(loc, { timeout = 10 }, function(redir_resp)
+                    handleResponse(redir_resp or response)
+                end, function()
+                    handleResponse(response)
+                end)
+                return
             end
             handleResponse(response)
+        end, function()
+            actors_sending = false
+            sampAddChatMessage('{FF6B6B}[TRPcomm] {FFFFFF}Ошибка сети! Проверьте подключение к интернету.', -1)
         end)
     end
 end
@@ -12086,27 +12176,25 @@ function rwave_overlay.refresh(force)
     rwave_overlay.header_seen = false
     rwave_overlay.temp_members = {}
     rwave_overlay.last_refresh = os.clock()
+    rwave_overlay.wait_deadline = os.clock() + 3.0
     sampSendChat("/rwave members")
-    lua_thread.create(function()
-        wait(3000)
-        if rwave_overlay.waiting then
-            rwave_overlay.waiting = false
-            if rwave_overlay.header_seen and #rwave_overlay.temp_members > 0 then
-                rwave_overlay.members = rwave_overlay.temp_members
-            end
-            rwave_overlay.header_seen = false
-            rwave_overlay.temp_members = {}
-        end
-    end)
 end
 
 function rwave_overlay.tickAndDraw()
+    local nowClk = os.clock()
+    if rwave_overlay.waiting and rwave_overlay.wait_deadline and nowClk >= rwave_overlay.wait_deadline then
+        rwave_overlay.waiting = false
+        rwave_overlay.wait_deadline = nil
+        if rwave_overlay.header_seen and #rwave_overlay.temp_members > 0 then
+            rwave_overlay.members = rwave_overlay.temp_members
+        end
+        rwave_overlay.header_seen = false
+        rwave_overlay.temp_members = {}
+    end
     if not (rwave_overlay_enabled and rwave_overlay_enabled.v) then return end
     if isGamePaused() or (isGameWindowForeground and not isGameWindowForeground()) then return end
     rwave_overlay.ensureFont()
     if not rwave_overlay.font then return end
-
-    local nowClk = os.clock()
     if rwave_overlay.last_refresh == 0 or (nowClk - rwave_overlay.last_refresh) >= 30.0 then
         rwave_overlay.refresh(false)
     end
@@ -12219,8 +12307,7 @@ local function startActorsCollection()
     showToast('Сбор участников: ' .. nameText)
     sampSendChat("/rwave members")
 
-    lua_thread.create(function()
-        wait(2500)
+    scheduleDelayed(2500, function()
         actors_active = false
         if #actors_captured > 0 then
             sampAddChatMessage(string.format('{5B85C4}[TRPcomm] {FFFFFF}Сбор завершён! Найдено участников: {5B85C4}%d{FFFFFF} чел. Нажмите "Отправить в таблицу".', #actors_captured), -1)
@@ -13197,20 +13284,27 @@ function rlog.drawTab(t)
     local cardBg = imgui.ImVec4(t.windowBg.x, t.windowBg.y, t.windowBg.z, 0.80)
     local cardBorder = imgui.ImVec4(t.border.x, t.border.y, t.border.z, 0.45)
 
-    local online = {}
-    for id = 0, sampGetMaxPlayerId(false) do
-        if sampIsPlayerConnected(id) and not sampIsPlayerNpc(id) then
-            local n = sampGetPlayerNickname(id)
-            online[n:lower()] = id
+    local nowOnlineClk = os.clock()
+    if not rlog._online_cache or (nowOnlineClk - (rlog._online_cache_at or 0)) >= 1.0 then
+        local onlineMap = {}
+        local maxPid = sampGetMaxPlayerId(false) or 0
+        for id = 0, maxPid do
+            if sampIsPlayerConnected(id) and not sampIsPlayerNpc(id) then
+                local n = sampGetPlayerNickname(id)
+                if n and n ~= "" then onlineMap[n:lower()] = id end
+            end
         end
-    end
-    local okMy, myId = sampGetPlayerIdByCharHandle(PLAYER_PED)
-    if okMy and myId then
-        local myNick = sampGetPlayerNickname(myId)
-        if myNick and myNick ~= "" then
-            online[myNick:lower()] = myId
+        local okMy, myId = sampGetPlayerIdByCharHandle(PLAYER_PED)
+        if okMy and myId then
+            local myNick = sampGetPlayerNickname(myId)
+            if myNick and myNick ~= "" then
+                onlineMap[myNick:lower()] = myId
+            end
         end
+        rlog._online_cache = onlineMap
+        rlog._online_cache_at = nowOnlineClk
     end
+    local online = rlog._online_cache
 
     -- ============================================================
     --  ЛЕВАЯ ПАНЕЛЬ КАНАЛОВ + ЦЕНТРАЛЬНАЯ ЧАСТЬ ЧАТА
@@ -13637,7 +13731,7 @@ function imgui.OnDrawFrame()
 
         imgui.TextColored(t.accent, u8 "TRPCOMM MANAGER")
         imgui.SameLine()
-        imgui.TextColored(t.textDim, u8 "•  Версия 4.35")
+        imgui.TextColored(t.textDim, u8 "•  Версия 4.36")
 
         -- Компактная квадратная кнопка закрытия
         imgui.SameLine(imgui.GetWindowWidth() - 28)
@@ -13964,6 +14058,27 @@ sampev.onShowDialog = function(dialogId, style, title, button1, button2, text)
     end
 end
 
+trinity_logo_td_ids = trinity_logo_td_ids or {}
+
+sampev.onShowTextDraw = function(id, data)
+    if data and data.text == 'gta-trinity.com' then
+        trinity_logo_td_ids[id] = true
+        if delete_textdraw and delete_textdraw.v then
+            data.text = ''
+            return { id, data }
+        end
+    end
+end
+
+sampev.onTextDrawSetString = function(id, text)
+    if text == 'gta-trinity.com' then
+        trinity_logo_td_ids[id] = true
+        if delete_textdraw and delete_textdraw.v then
+            return { id, '' }
+        end
+    end
+end
+
 sampev.onSetPlayerAttachedObject = function(id, index, create, object)
     local ok, myId = sampGetPlayerIdByCharHandle(PLAYER_PED)
     if ok then
@@ -14070,9 +14185,12 @@ sampev.onServerMessage = function(color, text)
         if text:find("Нельзя отправлять рекламу на радио слишком часто") then
             local waitSec = parseRetrySeconds(text) or 60
             ad_pending_deadline = 0
-            lua_thread.create(function()
-                wait((waitSec + 2) * 1000)
-                retryCurrentCity()
+            ad_retry_gen = (ad_retry_gen or 0) + 1
+            local myGen = ad_retry_gen
+            scheduleDelayed((waitSec + 2) * 1000, function()
+                if ad_retry_gen == myGen then
+                    retryCurrentCity()
+                end
             end)
         elseif text:find("Ваш мобильный телефон выключен") then
             ad_pending = false
@@ -14373,16 +14491,14 @@ do
         if right then
             imgui.SetCursorPosX(math.max(0, field_width - bubble_width))
         end
-        imgui.PushStyleVar(imgui.StyleVar.ChildWindowRounding, 8)
-        imgui.PushStyleColor(imgui.Col.ChildWindowBg, color)
-        imgui.BeginChild(id, imgui.ImVec2(bubble_width, bubble_heigth), true, imgui.WindowFlags.NoInputs)
-            imgui.PushStyleVar(imgui.StyleVar.ItemSpacing, imgui.ImVec2(0, 0))
-            imgui.PopStyleVar()
-            imgui.Text(text)
-        imgui.EndChild()
-        imgui.PopStyleColor()
-        imgui.PopStyleVar()
-        local clicked = imgui.IsItemClicked()
+        local bPos = imgui.GetCursorScreenPos()
+        local bMax = imgui.ImVec2(bPos.x + bubble_width, bPos.y + bubble_heigth)
+        local bdl = imgui.GetWindowDrawList()
+        bdl:AddRectFilled(bPos, bMax, imgui.ColorConvertFloat4ToU32(color), 8.0)
+        bdl:AddRect(bPos, bMax, imgui.ColorConvertFloat4ToU32(imgui.GetStyle().Colors[imgui.Col.Border]), 8.0)
+        bdl:AddText(imgui.ImVec2(bPos.x + style.WindowPadding.x + 1, bPos.y + style.WindowPadding.y + 1),
+            imgui.ColorConvertFloat4ToU32(imgui.GetStyle().Colors[imgui.Col.Text]), text)
+        local clicked = imgui.InvisibleButton("##bub_" .. tostring(id), imgui.ImVec2(bubble_width, bubble_heigth))
         local hovered = imgui.IsItemHovered()
         if text_clicked then
             if clicked then
@@ -14931,15 +15047,64 @@ do
         return str:gsub("%.$", ".%%")
     end
 
+    qsms._chats_dirty = true
+    qsms._new_dirty = true
+    qsms._sorted_chats = {}
+    qsms._online_cache = nil
+    qsms._online_cache_at = 0
+
+    function qsms.markChatsDirty()
+        qsms._chats_dirty = true
+        qsms._new_dirty = true
+    end
+
+    function qsms.getOnlineMap()
+        local nowClk = os.clock()
+        if not qsms._online_cache or (nowClk - (qsms._online_cache_at or 0)) >= 1.0 then
+            local m = {}
+            local maxPid = sampGetMaxPlayerId(false) or 0
+            for id = 0, maxPid do
+                if sampIsPlayerConnected(id) and not sampIsPlayerNpc(id) then
+                    local nickname = sampGetPlayerNickname(id)
+                    if nickname and nickname ~= "" then
+                        m[nickname:lower()] = id
+                    end
+                end
+            end
+            qsms._online_cache = m
+            qsms._online_cache_at = nowClk
+        end
+        return qsms._online_cache
+    end
+
     function qsms.sort_chats(chats_tbl)
+        if chats_tbl == qsms.chats and not qsms._chats_dirty and qsms._sorted_chats then
+            return qsms._sorted_chats
+        end
         local items = {}
+        local hasNew = false
         for key, value in pairs(chats_tbl) do
-            table.insert(items, {key, value})
+            items[#items + 1] = { key, value }
+            if value.set and value.set.new then hasNew = true end
         end
         table.sort(items, function(a, b)
             return (a[2].set.ctime or 0) > (b[2].set.ctime or 0)
         end)
+        if chats_tbl == qsms.chats then
+            qsms._sorted_chats = items
+            qsms._chats_dirty = false
+            qsms.new = hasNew
+        end
         return items
+    end
+
+    function qsms.ensureMsgCache(item)
+        if not item._cached then
+            item._cached   = true
+            item._u8_text  = u8(item.text or "")
+            item._date_str = os.date("%d.%m.%Y", item.ctime or 0)
+            item._meta_u8  = u8(item.nickname or "") .. " | " .. os.date("%H:%M:%S | %d.%m.%Y", item.ctime or 0)
+        end
     end
 
     function qsms.new_sms()
@@ -15002,8 +15167,7 @@ do
         else
             text = text:gsub("%{time%}", "скоро")
         end
-        lua_thread.create(function()
-            wait(500)
+        scheduleDelayed(500, function()
             if qsms.set.ooc then
                 qsms.sendServerCmd("/t "..nickname.." (( "..text.." ))")
             else
@@ -15806,8 +15970,7 @@ do
             if not qsms.number_timer_started then
                 qsms.number_timer_started = true
                 local seq = qsms.number_seq
-                lua_thread.create(function()
-                    wait(50)
+                scheduleDelayed(50, function()
                     qsms.finish_number_lookup(seq)
                 end)
             end
@@ -15855,6 +16018,9 @@ do
                 return false
             end
         end
+        if not qsms.part and not ctext:find("SMS:", 1, true) then
+            return
+        end
         if qsms.part then
             local check_part = ctext:match("^%.%.%.(.+)$")
             if check_part then
@@ -15890,6 +16056,7 @@ do
             if qsms.auto_scroll then
                 qsms.do_max_scroll = true
             end
+            qsms.markChatsDirty()
             qsms.mcfg.append_value(value, qsms.dirname_chats.."\\"..srv_dir.."\\"..qsms.safe(lnickname).."\\chat.cfg")
             qsms.mcfg.save(qsms.chats[lnickname].set, qsms.dirname_chats.."\\"..srv_dir.."\\"..qsms.safe(lnickname).."\\set.cfg")
         end
@@ -15917,6 +16084,7 @@ do
             if qsms.auto_scroll then
                 qsms.do_max_scroll = true
             end
+            qsms.markChatsDirty()
             qsms.mcfg.append_value(value, qsms.dirname_chats.."\\"..srv_dir.."\\"..qsms.safe(lnickname).."\\chat.cfg")
             qsms.mcfg.save(qsms.chats[lnickname].set, qsms.dirname_chats.."\\"..srv_dir.."\\"..qsms.safe(lnickname).."\\set.cfg")
             qsms.try_autoresponder(in_nickname, lnickname)
@@ -16048,7 +16216,7 @@ do
                     end
                     lfs.rmdir(target_dir)
                 end
-                qsms.chats[lcur] = nil
+                qsms.chats[lcur] = nil; qsms.markChatsDirty()
                 qsms.lcurrent_nickname = nil
                 qsms.current_nickname = nil
                 qsms.last_chat_input_text = nil
@@ -16060,7 +16228,7 @@ do
         end
         if qsms.lcurrent_nickname and qsms.chats[qsms.lcurrent_nickname] and qsms.chats[qsms.lcurrent_nickname].set.new then
             qsms.chats[qsms.lcurrent_nickname].set.new = false
-            qsms.mcfg.save(qsms.chats[qsms.lcurrent_nickname].set, qsms.dirname_chats.."\\"..srv_dir.."\\"..qsms.safe(qsms.lcurrent_nickname).."\\set.cfg")
+            qsms.markChatsDirty(); qsms.mcfg.save(qsms.chats[qsms.lcurrent_nickname].set, qsms.dirname_chats.."\\"..srv_dir.."\\"..qsms.safe(qsms.lcurrent_nickname).."\\set.cfg")
         end
     end
 
@@ -16068,13 +16236,7 @@ do
     function qsms.drawTab(t)
         local sorted_chats = qsms.sort_chats(qsms.chats)
         local srv_dir = qsms.current_server_name or qsms.getServerName() or "trinity"
-        local online = {}
-        for id = 0, sampGetMaxPlayerId(false) do
-            if sampIsPlayerConnected(id) and not sampIsPlayerNpc(id) then
-                local nickname = sampGetPlayerNickname(id)
-                online[nickname:lower()] = id
-            end
-        end
+        local online = qsms.getOnlineMap()
 
         -- Панель под-вкладок Quick SMS
         imgui.PushStyleVar(imgui.StyleVar.ItemSpacing, imgui.ImVec2(6, 8))
@@ -16159,21 +16321,23 @@ do
                     local last_date = nil
                     local outCol = imgui.ImVec4(t.button.x, t.button.y, t.button.z, 0.85)
                     local inCol  = imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.95)
-                    for index, item in ipairs(qsms.chats[qsms.lcurrent_nickname].chat) do
-                        if os.date("%d.%m.%Y", item.ctime) ~= last_date then
-                            last_date = os.date("%d.%m.%Y", item.ctime)
+                    local msgList = qsms.chats[qsms.lcurrent_nickname].chat
+                    local totalMsgs = #msgList
+                    local startMsgIdx = math.max(1, totalMsgs - 149)
+                    if startMsgIdx > 1 then
+                        imgui.TextDisabled(string.format(u8"Показаны последние 150 из %d сообщений", totalMsgs))
+                    end
+                    for index = startMsgIdx, totalMsgs do
+                        local item = msgList[index]
+                        qsms.ensureMsgCache(item)
+                        if item._date_str ~= last_date then
+                            last_date = item._date_str
                             local calc = imgui.CalcTextSize(last_date)
                             imgui.SetCursorPosX(math.max(0, imgui.GetContentRegionMax().x / 2 - calc.x / 2))
                             imgui.TextDisabled(last_date)
                         end
-                        if item.outcoming then
-                            if imgui.Bubble("tab_msg_"..tostring(index), outCol, u8(item.text), u8(item.nickname).." | "..os.date("%H:%M:%S | %d.%m.%Y", item.ctime), u8"Сообщение скопировано", true) then
-                                imgui.SetClipboardText(u8(item.text))
-                            end
-                        else
-                            if imgui.Bubble("tab_msg_"..tostring(index), inCol, u8(item.text), u8(item.nickname).." | "..os.date("%H:%M:%S | %d.%m.%Y", item.ctime), u8"Сообщение скопировано", false) then
-                                imgui.SetClipboardText(u8(item.text))
-                            end
+                        if imgui.Bubble("tab_msg_"..tostring(index), item.outcoming and outCol or inCol, item._u8_text, item._meta_u8, u8"Сообщение скопировано", item.outcoming == true) then
+                            imgui.SetClipboardText(item._u8_text)
                         end
                     end
                     if qsms.do_max_scroll then
@@ -16322,13 +16486,7 @@ do
         pushThemeRounding()
 
         local chat_input_text = sampGetChatInputText() or ""
-        local online = {}
-        for id = 0, sampGetMaxPlayerId(false) do
-            if sampIsPlayerConnected(id) and not sampIsPlayerNpc(id) then
-                local nickname = sampGetPlayerNickname(id)
-                online[nickname:lower()] = id
-            end
-        end
+        local online = qsms.getOnlineMap()
         if qsms.last_chat_input_text ~= chat_input_text then
             local input = chat_input_text:match("^/[sS][mM][sS]%s+(%S+)%s+") or chat_input_text:match("^/[tT]%s+(%S+)%s+")
             if input then
@@ -16462,21 +16620,23 @@ do
                         local inCol  = imgui.ImVec4(t.frameBg.x, t.frameBg.y, t.frameBg.z, 0.95)
                         if qsms.current_nickname and qsms.chats[qsms.lcurrent_nickname] then
                             local last_date = nil
-                            for index, item in ipairs(qsms.chats[qsms.lcurrent_nickname].chat) do
-                                if os.date("%d.%m.%Y", item.ctime) ~= last_date then
-                                    last_date = os.date("%d.%m.%Y", item.ctime)
+                            local msgList = qsms.chats[qsms.lcurrent_nickname].chat
+                            local totalMsgs = #msgList
+                            local startMsgIdx = math.max(1, totalMsgs - 99)
+                            if startMsgIdx > 1 then
+                                imgui.TextDisabled(string.format(u8"Показаны последние 100 из %d сообщений", totalMsgs))
+                            end
+                            for index = startMsgIdx, totalMsgs do
+                                local item = msgList[index]
+                                qsms.ensureMsgCache(item)
+                                if item._date_str ~= last_date then
+                                    last_date = item._date_str
                                     local calc = imgui.CalcTextSize(last_date)
                                     imgui.SetCursorPosX(math.max(0, imgui.GetContentRegionMax().x / 2 - calc.x / 2))
                                     imgui.TextDisabled(last_date)
                                 end
-                                if item.outcoming then
-                                    if imgui.Bubble("ov_msg_"..tostring(index), outCol, u8(item.text), u8(item.nickname).." | "..os.date("%H:%M:%S | %d.%m.%Y", item.ctime), u8"Сообщение скопировано", true) then
-                                        imgui.SetClipboardText(u8(item.text))
-                                    end
-                                else
-                                    if imgui.Bubble("ov_msg_"..tostring(index), inCol, u8(item.text), u8(item.nickname).." | "..os.date("%H:%M:%S | %d.%m.%Y", item.ctime), u8"Сообщение скопировано", false) then
-                                        imgui.SetClipboardText(u8(item.text))
-                                    end
+                                if imgui.Bubble("ov_msg_"..tostring(index), item.outcoming and outCol or inCol, item._u8_text, item._meta_u8, u8"Сообщение скопировано", item.outcoming == true) then
+                                    imgui.SetClipboardText(item._u8_text)
                                 end
                             end
                             if qsms.do_max_scroll then
@@ -16595,31 +16755,49 @@ do
             sampAddChatMessage("• {FFC800}[Мессенджер]{FFFFFF} Автоответчик отключён по таймеру.", 0xFFFFFF)
         end
 
-        qsms.current_server_name = qsms.getServerName()
+        local qNowClk = os.clock()
+        if not qsms.server_name or (qNowClk - (qsms._last_srv_chk or 0)) >= 2.0 then
+            qsms._last_srv_chk = qNowClk
+            qsms.current_server_name = qsms.getServerName()
+        end
         if qsms.current_server_name and qsms.current_server_name ~= qsms.server_name then
             qsms.chats = {}
-            local srv_chats_dir = qsms.dirname_chats.."\\"..qsms.current_server_name
-            if not doesDirectoryExist(srv_chats_dir) then
-                createDirectory(srv_chats_dir)
+            qsms._load_queue = {}
+            qsms._load_idx = 1
+            qsms._load_dir = qsms.dirname_chats.."\\"..qsms.current_server_name
+            if not doesDirectoryExist(qsms._load_dir) then
+                createDirectory(qsms._load_dir)
             end
-            local ok_dir, iter, dir_obj = pcall(lfs.dir, srv_chats_dir)
+            local ok_dir, iter, dir_obj = pcall(lfs.dir, qsms._load_dir)
             if ok_dir and iter then
                 for nickname in iter, dir_obj do
                     if nickname ~= "." and nickname ~= ".." then
-                        local lnickname = nickname:lower()
-            if out_tel then qsms.number_cache = qsms.number_cache or {}; qsms.number_cache[lnickname] = out_tel end
-                        local chat_cfg = qsms.mcfg.load(srv_chats_dir.."\\"..lnickname.."\\chat.cfg")
-                        local set_cfg = qsms.mcfg.load(srv_chats_dir.."\\"..lnickname.."\\set.cfg")
-                        if chat_cfg and set_cfg and set_cfg.nickname and set_cfg.ctime then
-                            qsms.chats[set_cfg.nickname:lower()] = {
-                                set = set_cfg,
-                                chat = chat_cfg
-                            }
-                        end
+                        qsms._load_queue[#qsms._load_queue + 1] = nickname:lower()
                     end
                 end
             end
             qsms.server_name = qsms.current_server_name
+            qsms.markChatsDirty()
+        end
+
+        if qsms._load_queue and qsms._load_idx and qsms._load_idx <= #qsms._load_queue then
+            local batchEnd = math.min(#qsms._load_queue, qsms._load_idx + 7)
+            for qi = qsms._load_idx, batchEnd do
+                local lnickname = qsms._load_queue[qi]
+                local chat_cfg = qsms.mcfg.load(qsms._load_dir.."\\"..lnickname.."\\chat.cfg")
+                local set_cfg  = qsms.mcfg.load(qsms._load_dir.."\\"..lnickname.."\\set.cfg")
+                if chat_cfg and set_cfg and set_cfg.nickname and set_cfg.ctime then
+                    qsms.chats[set_cfg.nickname:lower()] = {
+                        set  = set_cfg,
+                        chat = chat_cfg
+                    }
+                end
+            end
+            qsms._load_idx = batchEnd + 1
+            qsms.markChatsDirty()
+            if qsms._load_idx > #qsms._load_queue then
+                qsms._load_queue = nil
+            end
         end
 
         if chatOverlayActive and isKeyJustPressed(0x09) then -- VK_TAB: переключение разделов
@@ -16636,11 +16814,14 @@ do
             qsms.mcfg.save(qsms.set, qsms.filename_set)
         end
 
-        qsms.new = false
-        for _, item in pairs(qsms.chats) do
-            if item.set and item.set.new then
-                qsms.new = true
-                break
+        if qsms._new_dirty then
+            qsms._new_dirty = false
+            qsms.new = false
+            for _, item in pairs(qsms.chats) do
+                if item.set and item.set.new then
+                    qsms.new = true
+                    break
+                end
             end
         end
 
@@ -16713,59 +16894,37 @@ function main()
     -- Мгновенная проверка доступа к рекламному отделу при запуске скрипта
     loadAccessList("advertising")
 
-    -- Запуск сетевых запросов в фоновом потоке (effil/async) с задержкой 2 сек,
-    -- чтобы не создавать ни малейшей нагрузки на игру при входе и спавне.
-    lua_thread.create(function()
-        wait(2500)
-        local cfgDone = false
-        fetchRemoteConfig(function() cfgDone = true end)
-        local cfgWait = 0
-        while not cfgDone and cfgWait < 10000 do
-            wait(100)
-            cfgWait = cfgWait + 100
+    -- Последовательный запуск сетевых задач через планировщик (без вложенных потоков)
+    local function tryAutoStartTasks(attempt)
+        if not (ad_auto_start_on_login and ad_auto_start_on_login.v) or ad_auto_started_once then return end
+        if (hasAccess("advertising") or hasAccess("hr")) and #(ad_tasks_data.tasks or {}) > 0 and not (ad_task_runner and ad_task_runner.active) then
+            ad_auto_started_once = true
+            startAllAutoTasks({ ls = true, sf = true, lv = true })
+        elseif attempt < 32 then
+            scheduleDelayed(250, function() tryAutoStartTasks(attempt + 1) end)
         end
-        wait(200)
-        checkForUpdates()
-        wait(200)
-        syncResourceImages()
-        wait(200)
-        loadAllAccessLists()
-        wait(200)
-        fetchCalendarEvents()
-        wait(200)
-        fetchBuiltinRoleTemplates()
-        wait(200)
-        fetchAdRestrictions(true)
-        wait(200)
-        fetchAdTasks(true)
-        if ad_auto_start_on_login and ad_auto_start_on_login.v and not ad_auto_started_once then
-            local waitT = 0
-            while (#(ad_tasks_data.tasks or {}) == 0) and waitT < 8000 do
-                wait(250)
-                waitT = waitT + 250
-            end
-            if (hasAccess("advertising") or hasAccess("hr")) and #(ad_tasks_data.tasks or {}) > 0 and not (ad_task_runner and ad_task_runner.active) then
-                ad_auto_started_once = true
-                startAllAutoTasks({ ls = true, sf = true, lv = true })
-            end
-        end
+    end
 
-        local bgTick = 0
-        while true do
-            wait(15000)
-            bgTick = bgTick + 1
-            if ((chat_notifications_enabled and chat_notifications_enabled.v) or (dept_chat_in_samp and dept_chat_in_samp.v)) and dept_chat and dept_chat.fetch then
-                if hasAccess("advertising") or isDevNick() or canManageHrAccess() then dept_chat.fetch("advertising", true) end
-                if hasAccess("actors") or isDevNick() then dept_chat.fetch("actors", true) end
-                if hasAccess("photographers") or isDevNick() then dept_chat.fetch("photographers", true) end
-            end
-            if bgTick % 4 == 0 then
-                fetchAdRestrictions(false)
-                fetchAdTasks(false)
-                if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(false) end
-                if hasAccess("advertising") or hasAccess("hr") then fetchSalaryEligible() end
-            end
+    scheduleDelayed(2500, function()
+        local cfgHandled = false
+        local function afterConfig()
+            if cfgHandled then return end
+            cfgHandled = true
+            scheduleDelayed(200,  checkForUpdates)
+            scheduleDelayed(400,  syncResourceImages)
+            scheduleDelayed(600,  loadAllAccessLists)
+            scheduleDelayed(800,  fetchCalendarEvents)
+            scheduleDelayed(1000, fetchBuiltinRoleTemplates)
+            scheduleDelayed(1200, function() fetchAdRestrictions(true) end)
+            scheduleDelayed(1400, function()
+                fetchAdTasks(true)
+                if ad_auto_start_on_login and ad_auto_start_on_login.v and not ad_auto_started_once then
+                    scheduleDelayed(300, function() tryAutoStartTasks(1) end)
+                end
+            end)
         end
+        fetchRemoteConfig(afterConfig)
+        scheduleDelayed(10000, afterConfig)
     end)
 
     sampAddChatMessage('{5B85C4}[TRPcomm Manager]{FFFFFF} Добро пожаловать на сервер, {5B85C4}' .. clientName .. '{FFFFFF}.', -1)
@@ -16845,8 +17004,56 @@ function main()
         qsms.init()
     end
 
-        while true do
+    local function getCardThemeRgb()
+        local bgRgb, accRgb = 0x15151B, 0x5B85C4
+        if getTheme then
+            local th = getTheme()
+            if th then
+                if th.accent then
+                    local r = math.max(0, math.min(255, math.floor(th.accent.x * 255)))
+                    local g = math.max(0, math.min(255, math.floor(th.accent.y * 255)))
+                    local b = math.max(0, math.min(255, math.floor(th.accent.z * 255)))
+                    accRgb = r * 0x10000 + g * 0x100 + b
+                end
+                if th.windowBg then
+                    local r = math.max(0, math.min(255, math.floor(th.windowBg.x * 255)))
+                    local g = math.max(0, math.min(255, math.floor(th.windowBg.y * 255)))
+                    local b = math.max(0, math.min(255, math.floor(th.windowBg.z * 255)))
+                    bgRgb = r * 0x10000 + g * 0x100 + b
+                end
+            end
+        end
+        return bgRgb, accRgb
+    end
+
+    local bgTick = 0
+    local bgNextTickAt = os.clock() + 18.0
+    local lastArmourScanClk = 0
+    local remove_armour_was_active = false
+    local lastTdScanClk = 0
+
+    while true do
         wait(0)
+        pollEffilHttpOut()
+        tickDelayedTasks()
+
+        local loopNowClk = os.clock()
+        if loopNowClk >= bgNextTickAt then
+            bgNextTickAt = loopNowClk + 15.0
+            bgTick = bgTick + 1
+            if ((chat_notifications_enabled and chat_notifications_enabled.v) or (dept_chat_in_samp and dept_chat_in_samp.v)) and dept_chat and dept_chat.fetch then
+                if hasAccess("advertising") or isDevNick() or canManageHrAccess() then dept_chat.fetch("advertising", true) end
+                if hasAccess("actors") or isDevNick() then dept_chat.fetch("actors", true) end
+                if hasAccess("photographers") or isDevNick() then dept_chat.fetch("photographers", true) end
+            end
+            if bgTick % 4 == 0 then
+                fetchAdRestrictions(false)
+                fetchAdTasks(false)
+                if actor_mod and actor_mod.fetchAssignments then actor_mod.fetchAssignments(false) end
+                if hasAccess("advertising") or hasAccess("hr") then fetchSalaryEligible() end
+            end
+        end
+
         local qsmsMenuOpen = (qsms and qsms.img and qsms.img.window_menu.v) or false
         local qsmsChatOpen = (qsms and qsms.isChatOverlayActive and qsms.isChatOverlayActive()) or false
         local rwaveMoving = (rwave_overlay and rwave_overlay.moving) or false
@@ -16885,27 +17092,7 @@ function main()
             advanceAfterNewsPopup()
         end
 
-        local function getCardThemeRgb()
-            local bgRgb, accRgb = 0x15151B, 0x5B85C4
-            if getTheme then
-                local th = getTheme()
-                if th then
-                    if th.accent then
-                        local r = math.max(0, math.min(255, math.floor(th.accent.x * 255)))
-                        local g = math.max(0, math.min(255, math.floor(th.accent.y * 255)))
-                        local b = math.max(0, math.min(255, math.floor(th.accent.z * 255)))
-                        accRgb = r * 0x10000 + g * 0x100 + b
-                    end
-                    if th.windowBg then
-                        local r = math.max(0, math.min(255, math.floor(th.windowBg.x * 255)))
-                        local g = math.max(0, math.min(255, math.floor(th.windowBg.y * 255)))
-                        local b = math.max(0, math.min(255, math.floor(th.windowBg.z * 255)))
-                        bgRgb = r * 0x10000 + g * 0x100 + b
-                    end
-                end
-            end
-            return bgRgb, accRgb
-        end
+
 
         if chat_notifications_enabled and chat_notifications_enabled.v and chat_toast_timer > 0 then
             chat_toast_timer = chat_toast_timer - 1
@@ -17090,30 +17277,54 @@ function main()
             end
         end
 
-        local px, py, pz = getCharCoordinates(PLAYER_PED)
-        local result, object = findAllRandomObjectsInSphere(px, py, pz, 150.0, true)
-        if result and doesObjectExist(object) then
-            local modelId = getObjectModel(object)
-            if modelId > 371 or modelId < 331 then
-                if remove_armour.v then
-                    if modelId == 19142 or modelId == 19515 then setObjectVisible(object, false) end
-                else
-                    if modelId == 19142 or modelId == 19515 then setObjectVisible(object, true) end
+        -- Скрытие бронежилета: проверяем не чаще раза в 0.5 сек и ТОЛЬКО когда включено (или 1 раз при выключении)
+        if remove_armour.v then
+            remove_armour_was_active = true
+            if (loopNowClk - lastArmourScanClk) >= 0.5 then
+                lastArmourScanClk = loopNowClk
+                local px, py, pz = getCharCoordinates(PLAYER_PED)
+                local result, object = findAllRandomObjectsInSphere(px, py, pz, 150.0, true)
+                if result and doesObjectExist(object) then
+                    local modelId = getObjectModel(object)
+                    if modelId == 19142 or modelId == 19515 then
+                        setObjectVisible(object, false)
+                    end
+                end
+            end
+        elseif remove_armour_was_active then
+            remove_armour_was_active = false
+            local px, py, pz = getCharCoordinates(PLAYER_PED)
+            local result, object = findAllRandomObjectsInSphere(px, py, pz, 150.0, true)
+            if result and doesObjectExist(object) then
+                local modelId = getObjectModel(object)
+                if modelId == 19142 or modelId == 19515 then
+                    setObjectVisible(object, true)
                 end
             end
         end
-        
+
+        -- Скрытие логотипа gta-trinity.com: O(1) через кэш ID + хуки onShowTextDraw/onTextDrawSetString
         if delete_textdraw.v then
-            for a = 0, 2304 do 
-                if sampTextdrawIsExists(a) then 
-                    if sampTextdrawGetString(a) == 'gta-trinity.com' then sampTextdrawSetString(a, '') end
+            local needInitialScan = (not delete_textdraw_was_active)
+                or (next(trinity_logo_td_ids) == nil and (loopNowClk - lastTdScanClk) >= 5.0)
+            if needInitialScan then
+                lastTdScanClk = loopNowClk
+                for a = 0, 2304 do
+                    if sampTextdrawIsExists(a) and sampTextdrawGetString(a) == 'gta-trinity.com' then
+                        trinity_logo_td_ids[a] = true
+                        sampTextdrawSetString(a, '')
+                    end
+                end
+            elseif not delete_textdraw_was_active then
+                for tdId, _ in pairs(trinity_logo_td_ids) do
+                    if sampTextdrawIsExists(tdId) then sampTextdrawSetString(tdId, '') end
                 end
             end
             delete_textdraw_was_active = true
         elseif delete_textdraw_was_active then
-            for a = 0, 2304 do 
-                if sampTextdrawIsExists(a) then 
-                    if sampTextdrawGetString(a) == '' then sampTextdrawSetString(a, 'gta-trinity.com') end
+            for tdId, _ in pairs(trinity_logo_td_ids) do
+                if sampTextdrawIsExists(tdId) then
+                    sampTextdrawSetString(tdId, 'gta-trinity.com')
                 end
             end
             delete_textdraw_was_active = false
